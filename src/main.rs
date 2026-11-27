@@ -5,6 +5,7 @@
 //! 后续任务在 `views` 下挂载各功能视图。
 
 mod model;
+mod service;
 mod utils;
 
 use gpui_kit::assets::Assets;

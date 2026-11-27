@@ -4,5 +4,6 @@
 //! - `import`：Excel 文件与粘贴文本解析，对照
 //!   `ExcelDiffDbController.loadDataToMemory/getCellVal`。
 
+pub mod db;
 pub mod import;
 pub mod num;
