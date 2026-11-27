@@ -121,7 +121,7 @@ AND EXISTS ( SELECT 1 FROM pm_emp pe WHERE pe.pm_arrange_user = iu.user_code AND
 const DATE_REPLACE_KEY: &str = "--\tand phl.created_date >= '2025-01-01 00:00:00' AND phl.created_date <= '2025-12-31 23:59:59'";
 /// 项目编码占位键（含真实制表符）
 const PROJECT_CODES_REPLACE_KEY: &str = "--\tand pnp.pm_project_code in ('')";
-/// 排产人占位键（在 top 与 ld 两个 CTE 中各出现一次，`replace` 语义为全部替换）
+/// 排产人占位键（实际在 SQL 中仅出现 1 处，`replace` 语义为出现处全部替换）
 const ARRANGE_USERS_REPLACE_KEY: &str = "and emp.pm_arrange_user in ('PG1605125','PG1508090','PG1706192','PG1505071','PG2006471')";
 
 /// 空白判断，等价 Java `StrUtil.isBlank`（空白字符视同空串）
@@ -153,7 +153,7 @@ pub fn build_query_sql(start_date: &str, end_date: &str, project_codes: &str, ar
     if !is_blank(project_codes) {
         sql = sql.replace(PROJECT_CODES_REPLACE_KEY, &format!(" and pnp.pm_project_code in {project_codes}"));
     }
-    // 排产人：非空才替换（占位键在两个 CTE 中出现，全部替换）
+    // 排产人：非空才替换（占位键出现处全部替换）
     if !is_blank(arrange_users) {
         sql = sql.replace(ARRANGE_USERS_REPLACE_KEY, &format!(" and emp.pm_arrange_user in {arrange_users}"));
     }
@@ -221,7 +221,7 @@ mod tests {
     fn should_replace_arrange_users_when_present() {
         let sql = build_query_sql("", "", "", "('P1','P2')");
         assert!(sql.contains(" and emp.pm_arrange_user in ('P1','P2')"));
-        // 两处占位行（top 与 ld CTE）均被替换
+        // 占位行（出现处全部替换）已被替换
         assert!(!sql.contains(ARRANGE_USERS_REPLACE_KEY));
     }
 
