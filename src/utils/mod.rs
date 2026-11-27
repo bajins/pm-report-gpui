@@ -3,7 +3,12 @@
 //! - `num`：去尾零、金额计算与双排序比较器，对照 Java `BigDecimal`/`JfxUtils`。
 //! - `import`：Excel 文件与粘贴文本解析，对照
 //!   `ExcelDiffDbController.loadDataToMemory/getCellVal`。
+//! - `export`：TSV 复制与 GB2312 CSV 导出序列化，对照
+//!   `JfxUtils.copyTableContent/exportTableContent`。
+//! - `config`：AppData 配置持久化 + keyring 密码托管。
 
+pub mod config;
 pub mod db;
+pub mod export;
 pub mod import;
 pub mod num;
