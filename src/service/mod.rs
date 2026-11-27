@@ -3,3 +3,4 @@
 //! 数据库连接与查询在 `crate::utils::db`（集成层，依赖真实 PostgreSQL）。
 
 pub mod main_service;
+pub mod ut_amount;
