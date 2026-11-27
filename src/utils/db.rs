@@ -4,6 +4,7 @@
 //! 仅 `DbConfig` 的连接串构造为纯逻辑，随实现直接给定。
 
 use crate::model::ProjectDevData;
+use crate::service::main_service::QUERY_ARRANGE_USER_SQL;
 use crate::utils::num::strip_trailing_zeros;
 use tokio_postgres::Client;
 use tokio_postgres::NoTls;
@@ -79,6 +80,27 @@ pub async fn query_rows(client: &Client, sql: &str) -> Result<Vec<ProjectDevData
                 pm_dev_hours: strip_trailing_zeros(&numeric_to_string(row, "pm_dev_hours")),
                 pm_prj_hours: strip_trailing_zeros(&numeric_to_string(row, "pm_prj_hours")),
             }
+        })
+        .collect())
+}
+
+/// 查询排产人列表（对照 Java `queryArrangeUser`，SQL 用 `QUERY_ARRANGE_USER_SQL` 常量）。
+///
+/// - `client`：已建立的数据库客户端
+/// - 返回 `(user_code, user_name)` 列表；查询失败转用户可读错误消息
+/// - 无法单测：依赖真实数据库，标注为集成层
+pub async fn query_arrange_users(client: &Client) -> Result<Vec<(String, String)>, String> {
+    let rows = client
+        .query(QUERY_ARRANGE_USER_SQL, &[])
+        .await
+        .map_err(|e| format!("查询排产人失败: {e}"))?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            (
+                row.try_get::<_, String>(0).unwrap_or_default(),
+                row.try_get::<_, String>(1).unwrap_or_default(),
+            )
         })
         .collect())
 }

@@ -2,3 +2,4 @@
 
 pub mod excel_diff_db;
 pub mod preview_view;
+pub mod work_hour_count;

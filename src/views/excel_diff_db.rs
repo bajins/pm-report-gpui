@@ -510,6 +510,40 @@ impl ExcelDiffDb {
         .detach();
     }
 
+    /// 打开工时统计窗口（对照 Java btnWorkHourCount → loadSceneMaxWindow）。
+    ///
+    /// 仅在测试连接成功后可用；数据库配置随窗口传入，本窗口内不再重复输入。
+    fn open_work_hour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.conn_ok {
+            return;
+        }
+        let cfg = self.read_db_config(cx);
+        let parent = window.viewport_size();
+        let _ = open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Default::default(),
+                    size: size(parent.width * 0.8, parent.height * 0.8),
+                })),
+                titlebar: Some(gpui_kit::TitlebarOptions {
+                    title: Some(SharedString::from("工时统计")),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                // 构建后挂接搜索订阅（与主视图同模式）
+                cx.new(|cx| {
+                    let mut view =
+                        super::work_hour_count::WorkHourCount::new(cfg, window, cx);
+                    view.watch_search(cx);
+                    view
+                })
+            },
+        );
+    }
+
     /// 复制结果 TSV 到剪贴板（对照 Java JfxUtils.copyTableContent）。
     fn copy_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cols = columns::project_dev_amount_columns();
@@ -780,7 +814,10 @@ impl Render for ExcelDiffDb {
                                         Button::new("btn-work-hour")
                                             .label("工时统计")
                                             .secondary()
-                                            .disabled(!btn.work_hour),
+                                            .disabled(!btn.work_hour)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_work_hour(window, cx)
+                                            })),
                                     ),
                             ),
                     )
