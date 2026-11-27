@@ -1,33 +1,21 @@
-//! tools-gpui 主入口：空窗口骨架。
+//! tools-gpui 主入口：打开主窗口渲染 Excel 比对主视图。
 //!
 //! 窗口创建与 `with_assets` 用法沿用 Task 1 Spike 验证结论（见
-//! `docs/superpowers/plans/spike-notes.md`）；spike 验证代码已移除，
-//! 后续任务在 `views` 下挂载各功能视图。
+//! `docs/superpowers/plans/spike-notes.md`）。
 
 mod model;
 mod service;
 mod utils;
+mod views;
 
 use gpui_kit::assets::Assets;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AppContext as _, Context, IntoElement, Render, SharedString, Styled as _, Window, WindowOptions,
-    div,
+    AppContext as _, SharedString, WindowOptions,
 };
 
-/// 空主视图：占位容器，后续任务替换为多视图导航
-struct MainView;
+use views::excel_diff_db::ExcelDiffDb;
 
-impl Render for MainView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-    }
-}
-
-/// 程序入口：初始化组件库与图标资源，打开主窗口
+/// 程序入口：初始化组件库与图标资源，打开主窗口。
 fn main() {
     gpui_kit::application()
         .with_assets(Assets) // 内嵌 Lucide 图标（组件 loading spinner 等依赖）
@@ -42,7 +30,14 @@ fn main() {
                     ..Default::default()
                 },
                 cx,
-                |_, cx| cx.new(|_| MainView),
+                |window, cx| {
+                    // 主视图直接作为窗口根：构建后挂接搜索订阅
+                    cx.new(|cx| {
+                        let mut view = ExcelDiffDb::new(window, cx);
+                        view.watch_search(cx);
+                        view
+                    })
+                },
             )
             .expect("打开主窗口失败");
         });

@@ -18,7 +18,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate};
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit::{App, Context, Entity, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px};
+use gpui_kit::{App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px};
 
 use crate::model::columns::ColDef;
 use crate::utils::num::cmp_numeric_blank_first;

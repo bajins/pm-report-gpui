@@ -89,13 +89,15 @@ fn read_password() -> String {
 }
 
 /// 将数据库密码写入系统凭据库；任何失败静默降级为内存态（不报错、不落盘）。
-fn write_password(_password: &str) {
+///
+/// - `password`：待持久化的明文密码（仅写入系统凭据库，绝不落盘 json）
+fn write_password(password: &str) {
     // 同上：测试环境为无操作内核，保证单测隔离
     #[cfg(not(test))]
     {
         // 删除旧条目失败（首次无条目等）直接忽略，再尝试写入
         if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
-            let _ = entry.set_password(_password);
+            let _ = entry.set_password(password);
         }
     }
 }
