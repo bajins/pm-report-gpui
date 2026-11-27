@@ -1,4 +1,4 @@
-//! 工时明细数据模型，对应 Java 版 `ProjectDevData`（22 字段全 String）。
+//! 工时明细数据模型，对应 Java 版 `ProjectDevData`（19 字段全 String）。
 
 /// 项目开发明细行：用户、部门、项目及主担人信息 + 两个工时列
 #[derive(Clone, Debug, Default)]

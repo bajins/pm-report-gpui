@@ -5,6 +5,7 @@
 //! 后续任务在 `views` 下挂载各功能视图。
 
 mod model;
+mod utils;
 
 use gpui_kit::assets::Assets;
 use gpui_kit::component::ActiveTheme as _;
