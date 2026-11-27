@@ -97,7 +97,7 @@ fn write_password(#[cfg_attr(test, allow(unused_variables))] password: &str) {
     // 同上：测试环境为无操作内核，保证单测隔离；正式环境仅 keyring 后端使用
     #[cfg(not(test))]
     {
-        // 删除旧条目失败（首次无条目等）直接忽略，再尝试写入
+        // set_password 本身即覆写语义，无需删除旧条目
         if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
             let _ = entry.set_password(password);
         }

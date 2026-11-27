@@ -11,10 +11,18 @@ use std::ops::{Div, Mul};
 
 /// 等价 Java `BigDecimal.stripTrailingZeros().toPlainString()`。
 ///
-/// - `s`：保证合法的十进制字符串（可含科学计数法，如 `1E+2`）
+/// - `s`：十进制字符串（可含科学计数法，如 `1E+2`）；空串/非法串降级返回原串，
+///   不再依赖「输入保证合法」的跨模块契约（db.rs 的 numeric_to_string 失败回退空串）
 /// - 返回去除小数尾零后的纯小数字符串（`"0.000"` → `"0"`）
 pub fn strip_trailing_zeros(s: &str) -> String {
-    let d = s.parse::<Decimal>().expect("输入保证为合法十进制串");
+    // 空串直接透传（Java 语义 null→空白，此处对应空串原样返回）
+    if s.trim().is_empty() {
+        return s.to_string();
+    }
+    // 非法十进制串同样透传，消除 panic 路径（发生在 tokio block_on 内无法被上层捕获）
+    let Ok(d) = s.parse::<Decimal>() else {
+        return s.to_string();
+    };
     // Java BigDecimal 的 toPlainString 永不产科学计数法，rust_decimal 的
     // serialize 亦然，但去尾零需手动处理 "0.000" → "0" 的特殊路径。
     if d.is_zero() {
@@ -107,6 +115,14 @@ mod tests {
     fn should_return_zero_when_input_is_all_zeros() {
         // Java: new BigDecimal("0.000").stripTrailingZeros().toPlainString() == "0"
         assert_eq!(strip_trailing_zeros("0.000"), "0");
+    }
+
+    #[test]
+    fn should_return_input_as_is_when_blank_or_invalid() {
+        // F4：db 层 NULL/类型不符回退空串，此处降级透传而非 panic
+        assert_eq!(strip_trailing_zeros(""), "");
+        assert_eq!(strip_trailing_zeros("   "), "   ");
+        assert_eq!(strip_trailing_zeros("abc"), "abc");
     }
 
     #[test]

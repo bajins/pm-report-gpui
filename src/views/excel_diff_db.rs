@@ -19,7 +19,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, Bounds, ClipboardItem, Context, Entity, IntoElement, ParentElement as _,
-    Pixels, Render, SharedString, Styled as _, Window, WindowBounds, WindowOptions, div, open_window,
+    Pixels, Point, Render, SharedString, Styled as _, Window, WindowBounds, WindowOptions, div, open_window,
     px, size,
 };
 
@@ -83,12 +83,23 @@ pub struct ExcelDiffDb {
     /// 是否连接测试成功（决定「工时统计」按钮可用，对照 btnWorkHourCount 状态机）
     conn_ok: bool,
     /// 保存待打开的第二窗口句柄后需要的数据（此处仅记录按钮可用性）
-    #[allow(dead_code)]
     result_ready: bool,
 }
 
-/// 开发工时列索引（PROJECT_DEV_AMOUNT_COLUMNS 第 17 列），默认排序依据
-const DEV_HOURS_COL: usize = 17;
+/// 开发工时列索引（PROJECT_DEV_AMOUNT_COLUMNS 第 17 列），默认排序依据。
+/// 公开给全屏窗口复用（M5：消除魔数 17）。
+pub(crate) const DEV_HOURS_COL: usize = 17;
+
+/// 相对父窗口居中的子窗口原点（M3）。
+///
+/// - `parent`：父窗口 bounds（全局坐标，可能跨显示器）
+/// - `w`/`h`：子窗口宽高
+fn centered_origin(parent: Bounds<Pixels>, w: Pixels, h: Pixels) -> Point<Pixels> {
+    Point {
+        x: parent.origin.x + (parent.size.width - w) / 2.,
+        y: parent.origin.y + (parent.size.height - h) / 2.,
+    }
+}
 
 impl ExcelDiffDb {
     /// 构建视图：初始化输入框（回填持久化配置）与表格（默认按开发工时降序）。
@@ -99,7 +110,13 @@ impl ExcelDiffDb {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(text.to_string()))
         };
         let ip_input = mk_input(&cfg.db.ip, "127.0.0.1", window, cx);
-        let port_input = mk_input(&cfg.db.port, "5432", window, cx);
+        // 端口输入限制为纯数字（F5）：validate 在每次输入时拦截非法字符
+        let port_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("5432")
+                .default_value(cfg.db.port)
+                .validate(|text, _| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit()))
+        });
         let db_name_input = mk_input(&cfg.db.db_name, "sys_db", window, cx);
         let user_input = mk_input(&cfg.db.user, "", window, cx);
         let password_input = cx.new(|cx| {
@@ -192,7 +209,8 @@ impl ExcelDiffDb {
             export: has_result,
             ut_amount: has_result,
             fullscreen: has_result,
-            work_hour: self.conn_ok,
+            // Java handleRun 成功后显式启用工时统计：连接成功或已有结果均可
+            work_hour: self.conn_ok || self.result_ready,
         }
     }
 
@@ -202,8 +220,9 @@ impl ExcelDiffDb {
     fn select_file(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let (tx, rx) = mpsc::channel::<Option<String>>();
         std::thread::spawn(move || {
+            // spec 决策：一期仅保证 xlsx，不列出 .xls（选择后必然解析失败）
             let picked = rfd::FileDialog::new()
-                .add_filter("Excel", &["xlsx", "xls"])
+                .add_filter("Excel", &["xlsx"])
                 .pick_file();
             let _ = tx.send(picked.map(|f| f.to_string_lossy().into_owned()));
         });
@@ -285,6 +304,13 @@ impl ExcelDiffDb {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 粘贴空文本提前返回（对照 Java isBlank 判空）：必须在清空状态之前，
+        // 否则已加载数据被清掉且状态卡在「正在解析」（F1）
+        if let Some(text) = &paste_text
+            && text.trim().is_empty()
+        {
+            return;
+        }
         // 清空状态 + 禁用按钮（对照 Java 状态机）
         self.cached_data.clear();
         self.table_data.update(cx, |state, _| {
@@ -299,9 +325,7 @@ impl ExcelDiffDb {
         let result = if let Some(path) = file {
             parse_excel(std::path::Path::new(&path))
         } else if let Some(text) = paste_text {
-            if text.trim().is_empty() {
-                return;
-            }
+            // 空文本已在方法顶部拦截，此处必有非空内容
             // 对照 Java：粘贴来源的路径展示「粘贴的数据」
             self.file_path = "粘贴的数据".into();
             Ok(parse_paste(&text))
@@ -333,14 +357,14 @@ impl ExcelDiffDb {
             return;
         }
         let rows = self.cached_data.clone();
-        let parent = window.viewport_size();
-        let target_w = parent.width * 0.8;
-        let target_h = parent.height * 0.8;
+        let parent = window.bounds();
+        let target_w = parent.size.width * 0.8;
+        let target_h = parent.size.height * 0.8;
 
         let _ = open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Default::default(),
+                    origin: centered_origin(parent, target_w, target_h),
                     size: size(target_w, target_h),
                 })),
                 titlebar: Some(gpui_kit::TitlebarOptions {
@@ -517,13 +541,15 @@ impl ExcelDiffDb {
             return;
         }
         let cfg = self.read_db_config(cx);
-        let parent = window.viewport_size();
+        let parent = window.bounds();
+        let target_w = parent.size.width * 0.8;
+        let target_h = parent.size.height * 0.8;
         // 打开失败不再吞错（挂账修复）：Toast 反馈错误
         if let Err(e) = open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Default::default(),
-                    size: size(parent.width * 0.8, parent.height * 0.8),
+                    origin: centered_origin(parent, target_w, target_h),
+                    size: size(target_w, target_h),
                 })),
                 titlebar: Some(gpui_kit::TitlebarOptions {
                     title: Some(SharedString::from("工时统计")),
@@ -652,7 +678,11 @@ impl ExcelDiffDb {
                     size: size(px(1200.), px(800.)),
                 })),
                 titlebar: Some(gpui_kit::TitlebarOptions {
-                    title: Some(SharedString::from("全屏数据查看")),
+                    // 标题带条数（M2，对照 Java 全屏窗口标题）
+                    title: Some(SharedString::from(format!(
+                        "全屏数据查看 (共 {} 条)",
+                        self.table_data.read(cx).rows.len()
+                    ))),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -676,12 +706,14 @@ impl ExcelDiffDb {
             window.push_notification(Notification::info("没有找到符合条件的数据"), cx);
             return;
         }
-        let parent = window.viewport_size();
+        let parent = window.bounds();
+        let target_w = parent.size.width * 0.8;
+        let target_h = parent.size.height * 0.8;
         let _ = open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Default::default(),
-                    size: size(parent.width * 0.8, parent.height * 0.8),
+                    origin: centered_origin(parent, target_w, target_h),
+                    size: size(target_w, target_h),
                 })),
                 titlebar: Some(gpui_kit::TitlebarOptions {
                     title: Some(SharedString::from(format!(
@@ -802,6 +834,31 @@ impl Render for ExcelDiffDb {
                             .child(
                                 Label::new(SharedString::from(self.source_text.clone()))
                                     .text_color(source_color),
+                            )
+                            // 深色模式切换入口（F3）：读当前全局主题模式，点击取反
+                            .child(
+                                Button::new("btn-theme")
+                                    .label(if gpui_kit::component::theme::Theme::global(cx).mode.is_dark() {
+                                        "☀ 浅色"
+                                    } else {
+                                        "🌙 深色"
+                                    })
+                                    .secondary()
+                                    .on_click(cx.listener(|_, _, window, cx| {
+                                        let dark = gpui_kit::component::theme::Theme::global(cx)
+                                            .mode
+                                            .is_dark();
+                                        gpui_kit::component::theme::Theme::change(
+                                            if dark {
+                                                gpui_kit::component::theme::ThemeMode::Light
+                                            } else {
+                                                gpui_kit::component::theme::ThemeMode::Dark
+                                            },
+                                            Some(window),
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    })),
                             ),
                     )
                     // 2. 数据库配置
@@ -854,11 +911,12 @@ impl Render for ExcelDiffDb {
                                     ),
                             ),
                     )
-                    // 3. 操作按钮
+                    // 3. 操作按钮：左「数据操作组」，右「视图组」（M4 拆分）
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
+                            // ---- 数据操作组：复制 / 导出 / 搜索 ----
                             .child(
                                 Button::new("btn-copy")
                                     .label("复制结果")
@@ -883,6 +941,9 @@ impl Render for ExcelDiffDb {
                                     .w(px(200.))
                                     .child(Input::new(&self.search_input).small().cleanable(true)),
                             )
+                            // 垫片：把视图组推到右端
+                            .child(div().flex_1())
+                            // ---- 视图组：全屏 / 结案金额 ----
                             .child(
                                 Button::new("btn-fullscreen")
                                     .label("全屏查看")

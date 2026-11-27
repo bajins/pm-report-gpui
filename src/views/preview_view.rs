@@ -65,6 +65,16 @@ impl RawPreviewView {
 
         Self { data, table, search }
     }
+
+    /// 状态栏文案（M6 双语义）：有过滤词时「过滤后 N 条」，否则「共 N 条」。
+    fn status_line(&self, cx: &Context<Self>) -> String {
+        let state = self.data.read(cx);
+        if !state.search.trim().is_empty() || !state.col_filters.is_empty() {
+            format!("过滤后 {} 条", state.visible.len())
+        } else {
+            format!("共 {} 条", state.visible.len())
+        }
+    }
 }
 
 impl Render for RawPreviewView {
@@ -83,11 +93,8 @@ impl Render for RawPreviewView {
                         div().w(gpui_kit::px(200.)).child(Input::new(&self.search).small()),
                     )
                     .child(
-                        Label::new(SharedString::from(format!(
-                            "过滤后 {} 条",
-                            self.data.read(cx).visible.len()
-                        )))
-                        .text_color(cx.theme().muted_foreground),
+                        Label::new(SharedString::from(self.status_line(cx)))
+                            .text_color(cx.theme().muted_foreground),
                     ),
             )
             .child(

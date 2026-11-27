@@ -51,11 +51,11 @@ impl FullscreenView {
             rows: initial_rows,
             ..Default::default()
         });
-        // 与主视图一致：默认按开发工时降序（列 17）
+        // 与主视图一致：默认按开发工时降序（复用主视图列索引常量，M5）
         let delegate = GenericDelegate::<ProjectDevAmountData> {
             cols: columns::project_dev_amount_columns(),
             state: data.clone(),
-            sort: Some((17, true)),
+            sort: Some((super::excel_diff_db::DEV_HOURS_COL, true)),
             field_getter: field,
         };
         let table = cx.new(|cx| KitTableState::new(delegate, window, cx));
