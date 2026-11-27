@@ -84,7 +84,7 @@ let weak = view.downgrade(); // 后台任务用它 update_in(cx, |v, window, cx|
 
 ## 5. rfd 文件对话框
 
-- rfd 0.3 独立 crate，与 gpui 无集成冲突。
+- rfd 0.18 独立 crate，与 gpui 无集成冲突。
 - Windows 上 `rfd::FileDialog::new().pick_file()` **阻塞调用**；在 `std::thread::spawn` 后台线程调用，结果经 `mpsc::channel` 回传主线程（主线程渲染帧里 `try_recv` 或用 `cx.spawn` 轮询）。`AsyncFileDialog` 亦可（其回调需切回主线程）。
 - 本次验证采用 `std::thread` + channel 方案，编译运行通过；真实弹窗与取消路径待人工点击验证。
 

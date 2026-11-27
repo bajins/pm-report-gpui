@@ -377,14 +377,15 @@ fn spawn_auto_checks(handles: SpikeHandles, cx: &mut App) {
             results.push("rfd=待人工".into());
         }
 
-        // 6. 主题切换：Dark -> Light -> Dark 各执行一次
+        // 6. 主题切换：Dark -> Light -> Dark 各执行一次，并断言两个方向都生效
         wait(1500, cx).await;
         let theme_ok = cx.update(|cx| {
             Theme::change(ThemeMode::Light, None, cx);
-            let light = Theme::global(cx).mode == ThemeMode::Light;
+            let light_ok = Theme::global(cx).mode == ThemeMode::Light;
             Theme::change(ThemeMode::Dark, None, cx);
-            light && Theme::global(cx).mode == ThemeMode::Dark;
-            light
+            let dark_ok = Theme::global(cx).mode == ThemeMode::Dark;
+            // 完整往返断言：切到 Light 成功且切回 Dark 成功
+            light_ok && dark_ok
         });
         if check(&handles, cx, move |v, window, cx| {
             v.log(
