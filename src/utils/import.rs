@@ -49,9 +49,10 @@ pub fn parse_paste(text: &str) -> Vec<RawData> {
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             let mut cols = line.split('\t');
+            // 列值不 trim：与 Java CollUtil.get 原样取值语义一致
             RawData {
-                pm_project_code: cols.next().unwrap_or_default().trim().to_string(),
-                prj_amount: cols.next().unwrap_or_default().trim().to_string(),
+                pm_project_code: cols.next().unwrap_or_default().to_string(),
+                prj_amount: cols.next().unwrap_or_default().to_string(),
             }
         })
         .collect()
@@ -65,7 +66,7 @@ fn cell_to_string(cell: Option<&Data>) -> String {
         None | Some(Data::Empty) => String::new(),
         Some(Data::Float(f)) => format_number_cell(*f),
         Some(Data::Int(i)) => i.to_string(),
-        Some(Data::String(s)) => s.trim().to_string(),
+        Some(Data::String(s)) => s.clone(),
         // 其余类型（布尔/日期/错误）按其 Display 输出兜底
         Some(other) => other.to_string(),
     }
