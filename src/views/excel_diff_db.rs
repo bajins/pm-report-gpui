@@ -32,7 +32,7 @@ use crate::utils::db::{DbConfig, connect, query_rows};
 use crate::utils::export::{rows_to_csv, rows_to_tsv};
 use crate::utils::import::{parse_excel, parse_paste};
 use crate::utils::num::calc_uj_amount;
-use crate::utils::table_helper::{GenericDelegate, TableState, refresh_visible};
+use crate::utils::table_helper::{GenericDelegate, TableState, apply_sort, refresh_visible};
 
 /// 数据来源状态标签的语义色（对照 Java lblSourceStatus 红/橙/绿）
 #[derive(Clone, Copy, PartialEq)]
@@ -145,21 +145,39 @@ impl ExcelDiffDb {
         this
     }
 
-    /// 订阅搜索框变化（构造后由渲染前一次性挂接；对照 Java filteredData 监听）
+    /// 订阅搜索框变化（构造后由渲染前一次性挂接；对照 Java filteredData 监听）。
+    ///
+    /// 过滤后重放当前排序（delegate 持有的 sort 状态），并整视图重绘驱动
+    /// 表格与状态栏联动。
     pub fn watch_search(&mut self, cx: &mut Context<Self>) {
         let table_data = self.table_data.clone();
         let cols = columns::project_dev_amount_columns();
+        let table = self.table.clone();
         cx.subscribe(&self.search_input, move |_this, input, ev: &gpui_kit::component::input::InputEvent, cx| {
             if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
                 let text = input.read(cx).value().to_string();
+                // 取 delegate 当前排序，保证过滤后不丢排序（发现 2）
+                let sort = table.read(cx).delegate().sort;
                 table_data.update(cx, |state, _| {
                     state.search = text;
                     refresh_visible(state, cols, project_dev_amount_field);
+                    apply_sort(state, cols, project_dev_amount_field, sort);
                 });
                 cx.notify();
             }
         })
         .detach();
+    }
+
+    /// 底部状态栏文案：搜索词非空（或存在列过滤）时显示「过滤后 N 条」，
+    /// 否则显示最近一次运行状态（对照 Java statusLabel 双语义）。
+    fn status_line(&self, cx: &Context<Self>) -> String {
+        let state = self.table_data.read(cx);
+        if !state.search.trim().is_empty() || !state.col_filters.is_empty() {
+            format!("过滤后 {} 条", state.visible.len())
+        } else {
+            self.status_text.clone()
+        }
     }
 
     // ===== 按钮状态机（对照 Java loadDataToMemory / handleTestConn / handleRun）=====
@@ -285,6 +303,8 @@ impl ExcelDiffDb {
             if text.trim().is_empty() {
                 return;
             }
+            // 对照 Java：粘贴来源的路径展示「粘贴的数据」
+            self.file_path = "粘贴的数据".into();
             Ok(parse_paste(&text))
         } else {
             Ok(vec![])
@@ -295,10 +315,9 @@ impl ExcelDiffDb {
                 self.source_status = SourceStatus::Loaded;
                 self.source_text = format!("已加载 {} 条数据", list.len());
                 self.cached_data = list;
-                // 清空主搜索框（对照 Java txtMainSearch.clear()；replace_all 保留撤销历史外的轻量清空）
-                self.search_input.update(cx, |s, _| {
-                    let _ = s;
-                });
+                // 清空主搜索框（对照 Java txtMainSearch.clear()）
+                self.search_input
+                    .update(cx, |s, cx| s.set_value("", _window, cx));
             }
             Err(msg) => {
                 self.source_status = SourceStatus::Failed;
@@ -826,7 +845,9 @@ impl Render for ExcelDiffDb {
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .child(
-                        Label::new(SharedString::from(self.status_text.clone()))
+                        // 状态栏：有过滤词时显示「过滤后 N 条」（对照 Java filteredData 监听），
+                        // 否则显示最近一次运行状态
+                        Label::new(SharedString::from(self.status_line(cx)))
                             .text_color(cx.theme().muted_foreground),
                     ),
             )

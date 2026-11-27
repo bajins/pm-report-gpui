@@ -17,6 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px};
 
@@ -87,6 +88,38 @@ pub fn refresh_visible<T>(
         .collect();
 }
 
+/// 对 `visible` 应用给定排序（纯函数，供 delegate.refresh 与勾选回调共用）。
+///
+/// - `state`：表格状态（就地排序 `visible`）
+/// - `cols`：列定义（决定数值/字符串比较器）
+/// - `field_getter`：字段取值函数
+/// - `sort`：`Some((列索引, 是否降序))`；`None` 保持过滤后的原始顺序
+pub fn apply_sort<T>(
+    state: &mut TableState<T>,
+    cols: &[ColDef],
+    field_getter: fn(&T, usize) -> &str,
+    sort: Option<(usize, bool)>,
+) {
+    let Some((col_ix, desc)) = sort else { return };
+    let numeric = cols.get(col_ix).is_some_and(|c| c.numeric);
+    state.visible.sort_by(|a, b| {
+        let (va, vb) = (
+            field_getter(&state.rows[*a], col_ix),
+            field_getter(&state.rows[*b], col_ix),
+        );
+        let ord = if numeric {
+            cmp_numeric_blank_first(va, vb)
+        } else {
+            va.cmp(vb)
+        };
+        if desc {
+            ord.reverse()
+        } else {
+            ord
+        }
+    });
+}
+
 /// 通用表格 delegate：渲染数据单元格、表头筛选 Popover 与点击排序。
 ///
 /// 持有共享状态实体（`Entity<TableState<T>>`）以便排序/过滤后驱动表格重绘。
@@ -115,25 +148,7 @@ impl<T: 'static> GenericDelegate<T> {
         let sort = self.sort;
         self.state.update(cx, |state, _| {
             refresh_visible(state, cols, getter);
-            if let Some((col_ix, desc)) = sort {
-                let numeric = cols.get(col_ix).is_some_and(|c| c.numeric);
-                state.visible.sort_by(|a, b| {
-                    let (va, vb) = (
-                        getter(&state.rows[*a], col_ix),
-                        getter(&state.rows[*b], col_ix),
-                    );
-                    let ord = if numeric {
-                        cmp_numeric_blank_first(va, vb)
-                    } else {
-                        va.cmp(vb)
-                    };
-                    if desc {
-                        ord.reverse()
-                    } else {
-                        ord
-                    }
-                });
-            }
+            apply_sort(state, cols, getter, sort);
         });
     }
 
@@ -155,6 +170,7 @@ impl<T: 'static> GenericDelegate<T> {
         let state_weak = self.state.downgrade();
         let getter = self.field_getter;
         let cols = self.cols;
+        let sort = self.sort;
 
         Popover::new(("col-filter", col_ix))
             .arrow(true)
@@ -190,31 +206,40 @@ impl<T: 'static> GenericDelegate<T> {
                         Checkbox::new(("col-filter-item", vi))
                             .label(value.clone())
                             .checked(checked)
-                            .on_click(move |on, _, cx| {
-                                // on 为点击后的目标勾选态
-                                if let Some(entity) = state_weak.upgrade() {
-                                    entity.update(cx, |s: &mut TableState<T>, _| {
-                                        let set = s.col_filters.entry(col_ix).or_default();
-                                        if *on {
-                                            set.insert(value.clone());
-                                        } else {
-                                            set.remove(&value);
-                                        }
-                                        // 集合清空等同无过滤，移除键保持短路路径
-                                        if set.is_empty() {
-                                            s.col_filters.remove(&col_ix);
-                                        }
-                                        refresh_visible(s, cols, getter);
-                                    });
+                            .on_click({
+                                let sort = sort;
+                                move |on, _, cx| {
+                                    // on 为点击后的目标勾选态
+                                    if let Some(entity) = state_weak.upgrade() {
+                                        entity.update(cx, |s: &mut TableState<T>, cx| {
+                                            let set = s.col_filters.entry(col_ix).or_default();
+                                            if *on {
+                                                set.insert(value.clone());
+                                            } else {
+                                                set.remove(&value);
+                                            }
+                                            // 集合清空等同无过滤，移除键保持短路路径
+                                            if set.is_empty() {
+                                                s.col_filters.remove(&col_ix);
+                                            }
+                                            // 过滤后重放当前排序（发现 2），并通知本实体
+                                            // 使渲染了表格的视图重绘（发现 1）
+                                            refresh_visible(s, cols, getter);
+                                            apply_sort(s, cols, getter, sort);
+                                            cx.notify();
+                                        });
+                                    }
                                 }
                             })
                             .into_any_element()
                     })
                     .collect();
+                // 值多时带滚动条（max_h 300px）
                 v_flex()
                     .p_2()
                     .w(px(180.))
                     .max_h(px(300.))
+                    .overflow_y_scrollbar()
                     .children(items)
                     .into_any_element()
             })
