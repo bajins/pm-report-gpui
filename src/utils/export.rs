@@ -11,7 +11,7 @@
 /// - `headers`：表头文本数组
 /// - `rows`：每行的单元格字符串（空值传空串，与 Java null→"" 一致）
 pub fn rows_to_tsv(headers: &[&str], rows: &[Vec<String>]) -> String {
-    let clean = |v: &str| v.replace('\t', " ").replace('\n', " ");
+    let clean = |v: &str| v.replace(['\t', '\n'], " ");
     let mut sb = String::new();
     for row in [headers.iter().map(|h| h.to_string()).collect::<Vec<_>>()]
         .iter()

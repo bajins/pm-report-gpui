@@ -39,12 +39,7 @@ pub struct TableState<T> {
     pub visible: Vec<usize>,
 }
 
-impl<T> TableState<T> {
-    /// 重建 `visible` 后的行数
-    pub fn visible_count(&self) -> usize {
-        self.visible.len()
-    }
-}
+
 
 /// 重建可见行索引：全局搜索 ∩ 逐列勾选过滤。
 ///
@@ -207,7 +202,6 @@ impl<T: 'static> GenericDelegate<T> {
                             .label(value.clone())
                             .checked(checked)
                             .on_click({
-                                let sort = sort;
                                 move |on, _, cx| {
                                     // on 为点击后的目标勾选态
                                     if let Some(entity) = state_weak.upgrade() {
@@ -402,7 +396,7 @@ mod tests {
         // 状态计数文案：过滤后 N 条（对照 Java statusLabel「过滤后 N 条」）
         let mut state = TableState { rows: rows(), search: "苹果".into(), ..Default::default() };
         refresh_visible(&mut state, &COLS, getter);
-        let text = format!("过滤后 {} 条", state.visible_count());
+        let text = format!("过滤后 {} 条", state.visible.len());
         assert_eq!(text, "过滤后 2 条");
     }
 }

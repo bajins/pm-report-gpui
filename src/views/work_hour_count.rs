@@ -730,6 +730,20 @@ mod tests {
         assert_eq!(parse_ymd("2024-02-29"), Some(SimpleDate { y: 2024, m: 2, d: 29 }));
     }
 
+    // ===== civil_from_days 累计天数换算锚点（1970-01-01 / 2024-02-29）=====
+
+    /// days 值与公历日期的互验锚点（Howard Hinnant 算法回归防护）
+    #[test]
+    fn should_return_epoch_when_days_zero() {
+        assert_eq!(civil_from_days(0), SimpleDate { y: 1970, m: 1, d: 1 });
+    }
+
+    /// 闰日锚点：2024-02-29 = 自纪元起第 19782 天
+    #[test]
+    fn should_return_leap_day_when_days_19782() {
+        assert_eq!(civil_from_days(19782), SimpleDate { y: 2024, m: 2, d: 29 });
+    }
+
     #[test]
     fn should_reject_invalid_date_string() {
         // 平年 2 月 29

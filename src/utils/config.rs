@@ -70,7 +70,9 @@ impl<'de> Deserialize<'de> for AppConfig {
 }
 
 /// keyring 服务名与账号名（Windows 凭据管理器 / macOS 钥匙串条目标识）
+#[cfg_attr(test, allow(dead_code))]
 const KEYRING_SERVICE: &str = "tools-gpui";
+#[cfg_attr(test, allow(dead_code))]
 const KEYRING_USER: &str = "db-password";
 
 /// 从系统凭据库读数据库密码；任何失败（无后端/被拒/无条目）静默返回空串。
@@ -91,8 +93,8 @@ fn read_password() -> String {
 /// 将数据库密码写入系统凭据库；任何失败静默降级为内存态（不报错、不落盘）。
 ///
 /// - `password`：待持久化的明文密码（仅写入系统凭据库，绝不落盘 json）
-fn write_password(password: &str) {
-    // 同上：测试环境为无操作内核，保证单测隔离
+fn write_password(#[cfg_attr(test, allow(unused_variables))] password: &str) {
+    // 同上：测试环境为无操作内核，保证单测隔离；正式环境仅 keyring 后端使用
     #[cfg(not(test))]
     {
         // 删除旧条目失败（首次无条目等）直接忽略，再尝试写入

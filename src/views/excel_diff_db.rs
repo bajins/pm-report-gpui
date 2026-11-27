@@ -123,7 +123,8 @@ impl ExcelDiffDb {
         // 搜索框：变化即过滤（对照 Java setupSearch）
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词过滤..."));
 
-        let this = Self {
+        // 直接以字面量作为构造函数返回值（避免 let this 中转）
+        Self {
             file_path: "未选择文件".into(),
             cached_data: vec![],
             source_status: SourceStatus::Empty,
@@ -141,10 +142,8 @@ impl ExcelDiffDb {
             status_text: "就绪".into(),
             conn_ok: false,
             result_ready: false,
-        };
-        this
+        }
     }
-
     /// 订阅搜索框变化（构造后由渲染前一次性挂接；对照 Java filteredData 监听）。
     ///
     /// 过滤后重放当前排序（delegate 持有的 sort 状态），并整视图重绘驱动
@@ -519,7 +518,8 @@ impl ExcelDiffDb {
         }
         let cfg = self.read_db_config(cx);
         let parent = window.viewport_size();
-        let _ = open_window(
+        // 打开失败不再吞错（挂账修复）：Toast 反馈错误
+        if let Err(e) = open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Default::default(),
@@ -541,7 +541,12 @@ impl ExcelDiffDb {
                     view
                 })
             },
-        );
+        ) {
+            window.push_notification(
+                Notification::error(format!("打开工时统计窗口失败: {e:?}")).title("错误"),
+                cx,
+            );
+        }
     }
 
     /// 复制结果 TSV 到剪贴板（对照 Java JfxUtils.copyTableContent）。
@@ -631,6 +636,34 @@ impl ExcelDiffDb {
         .detach();
     }
 
+    /// 打开全屏查看窗口（对照 Java btnFullscreen → loadSceneMaxWindow：共享数据 + 最大化）。
+    ///
+    /// 与主表共享同一数据实体：主视图后续运行/清空时窗口自动同步。
+    fn open_fullscreen(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_data.read(cx).rows.is_empty() {
+            return;
+        }
+        let shared = self.table_data.clone();
+        let _ = open_window(
+            WindowOptions {
+                // 最大化窗口（对照 Java Stage.setMaximized(true)）
+                window_bounds: Some(WindowBounds::Maximized(gpui_kit::Bounds {
+                    origin: Default::default(),
+                    size: size(px(1200.), px(800.)),
+                })),
+                titlebar: Some(gpui_kit::TitlebarOptions {
+                    title: Some(SharedString::from("全屏数据查看")),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            cx,
+            |window, cx| {
+                cx.new(|cx| super::fullscreen_view::FullscreenView::new(shared, window, cx))
+            },
+        );
+    }
+
     /// 个人结案金额子窗口（对照 Java handleUtAmount：聚合 + 金额降序）。
     fn ut_amount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.table_data.read(cx).rows.clone();
@@ -661,7 +694,7 @@ impl ExcelDiffDb {
             },
             cx,
             |window, cx| {
-                cx.new(|cx| super::preview_view::UserAmountView::new(finished, window, cx))
+                cx.new(|cx| super::ut_amount_view::UtAmountView::new(finished, window, cx))
             },
         );
     }
@@ -854,7 +887,10 @@ impl Render for ExcelDiffDb {
                                 Button::new("btn-fullscreen")
                                     .label("全屏查看")
                                     .secondary()
-                                    .disabled(!btn.fullscreen),
+                                    .disabled(!btn.fullscreen)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_fullscreen(window, cx)
+                                    })),
                             )
                             .child(
                                 Button::new("btn-ut-amount")
