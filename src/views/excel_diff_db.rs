@@ -15,6 +15,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::input::{Textarea, TextareaState as KitTextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::table::TableState as KitTableState;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -287,7 +288,8 @@ impl ExcelDiffDb {
         let weak_view = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let weak = weak_text.clone();
-            let thiz = weak_view.clone();
+            // on_ok 内改用强引用更新主视图（thiz 仅保留给早期闭包，见 on_ok 注释）
+            let _ = weak_view.clone();
             alert
                 .title("粘贴 Excel 数据")
                 // 对照 Java setHeaderText 提示行
@@ -300,25 +302,42 @@ impl ExcelDiffDb {
                 .width(dlg_w)
                 .on_ok({
                     let weak_text = weak_text.clone();
-                    move |_, _, cx| {
-                        // 确定：读出文本并走加载数据流程
+                    // 强引用主视图：on_ok 在窗口更新栈内执行，WeakEntity::update_in
+                    // 走 with_window 会因窗口已被 take 出 map 而静默失败（预览按钮
+                    // 不启用的根因）；强引用 + update 直接走实体更新无此限制
+                    let view = weak_view.upgrade();
+                    move |_, window, cx| {
+                        // 确定：读出文本；空文本提示且不关闭弹窗，非空才走加载数据流程
                         let text = weak_text
                             .upgrade()
                             .map(|t| t.read(cx).value().to_string())
                             .unwrap_or_default();
-                        let _ = thiz.update_in(cx, |this, window, cx| {
-                            this.load_data(None, Some(text), window, cx);
-                        });
+                        if text.trim().is_empty() {
+                            window.push_notification(
+                                Notification::warning("粘贴内容为空，请先 Ctrl+V 粘贴数据"),
+                                cx,
+                            );
+                            // 返回 false 阻止弹窗关闭，留在粘贴界面
+                            return false;
+                        }
+                        if let Some(view) = view.clone() {
+                            view.update(cx, |this, cx| {
+                                this.load_data(None, Some(text), window, cx);
+                            });
+                        }
                         true
                     }
                 })
-                .content(move |content, _, _| {
+                .content(move |content, _, cx| {
                     // builder 每次重绘都可能调用：实体已被视图持有，此处仅降级不 panic。
-                    // 文本框高度 = 弹窗目标高 − 标题/提示/footer 占位（对照 Java 80% 内容区）
+                    // 文本框高度 = 弹窗目标高 − 标题/提示/footer 占位（对照 Java 80% 内容区）。
+                    // 等宽字体：粘贴数据含 \t 时列对齐显示（对照 Java TextArea 等宽对齐效果）
+                    let mono = cx.theme().mono_font_family.clone();
                     let child = weak.upgrade().map(|t| {
                         div()
                             .p_4()
                             .size_full()
+                            .font_family(mono)
                             .child(Textarea::new(&t).h((dlg_h - px(140.)).max(px(160.))))
                     });
                     let child = child.unwrap_or_else(|| div().p_4().child("文本框不可用"));
@@ -833,7 +852,7 @@ impl Render for ExcelDiffDb {
                 v_flex()
                     .p_3()
                     .gap_2()
-                    // 第一行：数据库配置输入 + 主题切换（行尾唯一的非左侧元素）
+                    // 第一行：数据库配置输入 + 测试连接 + 主题切换（行尾唯一的非左侧元素）
                     .child(
                         h_flex()
                             .gap_2()
@@ -843,6 +862,16 @@ impl Render for ExcelDiffDb {
                             .child(db_field("库名:", &self.db_name_input, px(150.)))
                             .child(db_field("用户:", &self.user_input, px(150.)))
                             .child(db_field("密码:", &self.password_input, px(150.)))
+                            // 测试连接紧随密码框右侧（用户指定）
+                            .child(
+                                Button::new("btn-test-conn")
+                                    .label("测试连接")
+                                    .secondary()
+                                    .loading(self.testing)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.test_conn(window, cx)
+                                    })),
+                            )
                             // 垫片：主题按钮推到行尾
                             .child(div().flex_1())
                             // 深色模式切换入口（F3）：读当前全局主题模式，点击取反
@@ -895,7 +924,7 @@ impl Render for ExcelDiffDb {
                             )
                             .child(
                                 Button::new("btn-paste")
-                                    .label("粘贴文本数据")
+                                    .label("粘贴数据")
                                     .primary()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.paste_data(window, cx)
@@ -915,18 +944,29 @@ impl Render for ExcelDiffDb {
                                     .text_color(source_color),
                             ),
                     )
-                    // 第三行：数据库操作按钮组（左对齐）
+                    // 第三行：搜索（左）+ 操作组（右，竖线分割显示）：
+                    // [工时统计] [个人项目金额] [个人结案金额] | [复制结果] | [导出列表] | [全屏查看]
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
+                            // ---- 搜索 ----
+                            .child(Label::new("🔍 搜索结果:"))
                             .child(
-                                Button::new("btn-test-conn")
-                                    .label("测试连接")
+                                div()
+                                    .w(px(200.))
+                                    .child(Input::new(&self.search_input).small().cleanable(true)),
+                            )
+                            // 垫片：把操作组推到右端
+                            .child(div().flex_1())
+                            // ---- 查询组：工时统计 / 个人项目金额 / 个人结案金额 ----
+                            .child(
+                                Button::new("btn-work-hour")
+                                    .label("工时统计")
                                     .secondary()
-                                    .loading(self.testing)
+                                    .disabled(!btn.work_hour)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.test_conn(window, cx)
+                                        this.open_work_hour(window, cx)
                                     })),
                             )
                             .child(
@@ -940,21 +980,16 @@ impl Render for ExcelDiffDb {
                                     ),
                             )
                             .child(
-                                Button::new("btn-work-hour")
-                                    .label("工时统计")
-                                    .secondary()
-                                    .disabled(!btn.work_hour)
+                                Button::new("btn-ut-amount")
+                                    .label("个人结案金额")
+                                    .primary()
+                                    .disabled(!btn.ut_amount)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_work_hour(window, cx)
+                                        this.ut_amount(window, cx)
                                     })),
-                            ),
-                    )
-                    // 第四行：数据操作组（复制/导出/搜索）+ 视图组（全屏/结案金额）
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            // ---- 数据操作组：复制 / 导出 / 搜索 ----
+                            )
+                            // 分割线：查询组 | 复制结果
+                            .child(Separator::vertical().h(px(20.)))
                             .child(
                                 Button::new("btn-copy")
                                     .label("复制结果")
@@ -964,6 +999,8 @@ impl Render for ExcelDiffDb {
                                         this.copy_result(window, cx)
                                     })),
                             )
+                            // 分割线：复制结果 | 导出列表
+                            .child(Separator::vertical().h(px(20.)))
                             .child(
                                 Button::new("btn-export")
                                     .label("导出列表")
@@ -973,15 +1010,8 @@ impl Render for ExcelDiffDb {
                                         this.export_result(window, cx)
                                     })),
                             )
-                            .child(Label::new("🔍 搜索结果:"))
-                            .child(
-                                div()
-                                    .w(px(200.))
-                                    .child(Input::new(&self.search_input).small().cleanable(true)),
-                            )
-                            // 垫片：把视图组推到右端
-                            .child(div().flex_1())
-                            // ---- 视图组：全屏 / 结案金额 ----
+                            // 分割线：导出列表 | 全屏查看
+                            .child(Separator::vertical().h(px(20.)))
                             .child(
                                 Button::new("btn-fullscreen")
                                     .label("全屏查看")
@@ -989,15 +1019,6 @@ impl Render for ExcelDiffDb {
                                     .disabled(!btn.fullscreen)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_fullscreen(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("btn-ut-amount")
-                                    .label("个人结案金额")
-                                    .primary()
-                                    .disabled(!btn.ut_amount)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.ut_amount(window, cx)
                                     })),
                             ),
                     ),
