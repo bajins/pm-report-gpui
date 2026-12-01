@@ -9,19 +9,19 @@
 use std::collections::BTreeSet;
 use std::sync::mpsc;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, InputEvent};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{DataTable, TableState as KitTableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, px, Render,
+    AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Window, div, px,
 };
 
 use crate::model::ProjectDevData;
@@ -133,7 +133,11 @@ pub fn preset_range(preset: Preset, today: SimpleDate) -> (String, String) {
         // 月预设：当月首日/末日（Java firstDayOfMonth/lastDayOfMonth 语义）
         _ => (
             fmt_ymd(SimpleDate { y, m, d: 1 }),
-            fmt_ymd(SimpleDate { y, m, d: days_in_month(y, m) }),
+            fmt_ymd(SimpleDate {
+                y,
+                m,
+                d: days_in_month(y, m),
+            }),
         ),
     }
 }
@@ -202,7 +206,11 @@ impl WorkHourCount {
         // 默认本月（对照 Java datePicker.setValue(thisMonth)）
         let (start, end) = preset_range(Preset::ThisMonth, today_utc());
         let mk = |v: String, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD").default_value(v))
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("YYYY-MM-DD")
+                    .default_value(v)
+            })
         };
         let start_input = mk(start, window, cx);
         let end_input = mk(end, window, cx);
@@ -216,7 +224,8 @@ impl WorkHourCount {
             field_getter: project_dev_field,
         };
         let table = cx.new(|cx| KitTableState::new(delegate, window, cx));
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词过滤..."));
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词过滤..."));
 
         let mut this = Self {
             db_config,
@@ -244,19 +253,22 @@ impl WorkHourCount {
         let table_data = self.table_data.clone();
         let cols = columns::project_dev_columns();
         let table = self.table.clone();
-        cx.subscribe(&self.search_input, move |_this, input, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let text = input.read(cx).value().to_string();
-                // 过滤后重放当前排序，避免过滤丢排序
-                let sort = table.read(cx).delegate().sort;
-                table_data.update(cx, |state, _| {
-                    state.search = text;
-                    refresh_visible(state, cols, project_dev_field);
-                    apply_sort(state, cols, project_dev_field, sort);
-                });
-                cx.notify();
-            }
-        })
+        cx.subscribe(
+            &self.search_input,
+            move |_this, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    // 过滤后重放当前排序，避免过滤丢排序
+                    let sort = table.read(cx).delegate().sort;
+                    table_data.update(cx, |state, _| {
+                        state.search = text;
+                        refresh_visible(state, cols, project_dev_field);
+                        apply_sort(state, cols, project_dev_field, sort);
+                    });
+                    cx.notify();
+                }
+            },
+        )
         .detach();
     }
 
@@ -304,13 +316,19 @@ impl WorkHourCount {
     fn apply_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
         let (start, end) = preset_range(preset, today_utc());
         self.preset = preset;
-        self.start_input.update(cx, |s, cx| s.set_value(start, window, cx));
-        self.end_input.update(cx, |s, cx| s.set_value(end, window, cx));
+        self.start_input
+            .update(cx, |s, cx| s.set_value(start, window, cx));
+        self.end_input
+            .update(cx, |s, cx| s.set_value(end, window, cx));
         cx.notify();
     }
 
     /// 读取起止日期输入并校验（任一非法 → None + Toast）。
-    fn read_date_range(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, String)> {
+    fn read_date_range(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, String)> {
         let start = self.start_input.read(cx).value().to_string();
         let end = self.end_input.read(cx).value().to_string();
         if parse_ymd(&start).is_none() || parse_ymd(&end).is_none() {
@@ -326,7 +344,9 @@ impl WorkHourCount {
     /// 运行查询（异步；对照 Java handleRun）。
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 日期校验（对照 Java selectedRange 判空）
-        let Some((start, end)) = self.read_date_range(window, cx) else { return };
+        let Some((start, end)) = self.read_date_range(window, cx) else {
+            return;
+        };
         self.running = true;
         self.status_text = "正在连接数据库查询...".into();
 
@@ -392,7 +412,10 @@ impl WorkHourCount {
 
     /// 复制结果 TSV 到剪贴板（对照 Java handleCopy）。
     fn copy_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let headers: Vec<&str> = columns::project_dev_columns().iter().map(|c| c.name).collect();
+        let headers: Vec<&str> = columns::project_dev_columns()
+            .iter()
+            .map(|c| c.name)
+            .collect();
         let rows = visible_rows_string(self, cx);
         let tsv = rows_to_tsv(&headers, &rows);
         cx.write_to_clipboard(ClipboardItem::new_string(tsv));
@@ -401,7 +424,10 @@ impl WorkHourCount {
 
     /// 导出结果为 GB2312 CSV（对照 Java handleExport）。
     fn export_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let headers: Vec<&str> = columns::project_dev_columns().iter().map(|c| c.name).collect();
+        let headers: Vec<&str> = columns::project_dev_columns()
+            .iter()
+            .map(|c| c.name)
+            .collect();
         let rows = visible_rows_string(self, cx);
         let bytes = match rows_to_csv(&headers, &rows) {
             Ok(b) => b,
@@ -424,7 +450,9 @@ impl WorkHourCount {
                 match rx.try_recv() {
                     Ok(v) => break v,
                     Err(mpsc::TryRecvError::Empty) => {
-                        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
                     }
                     Err(mpsc::TryRecvError::Disconnected) => break None,
                 }
@@ -565,59 +593,68 @@ impl Render for WorkHourCount {
             .text_color(cx.theme().foreground)
             // ===== 顶部：日期预设 + 起止输入 + 排产人 + 操作 =====
             .child(
-                v_flex().p_3().gap_2().child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        // 日期预设按钮组（默认本月，选中态高亮 primary）
-                        .child(preset_buttons(self.preset, cx).into_iter().next().unwrap())
-                        .children(preset_buttons(self.preset, cx).into_iter().skip(1))
-                        // 起止日期输入
-                        .child(Label::new("开始:"))
-                        .child(div().w(px(120.)).child(Input::new(&self.start_input).small()))
-                        .child(Label::new("结束:"))
-                        .child(div().w(px(120.)).child(Input::new(&self.end_input).small()))
-                        // 排产人多选 Popover
-                        .child(self.render_users_popover(cx))
-                        // 运行
-                        .child(
-                            Button::new("btn-run")
-                                .label("统计")
-                                .primary()
-                                .loading(self.running)
-                                .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
-                        )
-                        // 复制/导出（有结果才可用，对照 Java 状态机）
-                        .child(
-                            Button::new("btn-copy")
-                                .label("复制结果")
-                                .secondary()
-                                .disabled(!has_result)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.copy_result(window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("btn-export")
-                                .label("导出列表")
-                                .secondary()
-                                .disabled(!has_result)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.export_result(window, cx)
-                                })),
-                        ),
-                )                // 搜索行
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(Label::new("🔍 搜索结果:"))
-                        .child(
-                            div().w(px(200.)).child(
-                                Input::new(&self.search_input).small().cleanable(true),
+                v_flex()
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            // 日期预设按钮组（默认本月，选中态高亮 primary）
+                            .child(preset_buttons(self.preset, cx).into_iter().next().unwrap())
+                            .children(preset_buttons(self.preset, cx).into_iter().skip(1))
+                            // 起止日期输入
+                            .child(Label::new("开始:"))
+                            .child(
+                                div()
+                                    .w(px(120.))
+                                    .child(Input::new(&self.start_input).small()),
+                            )
+                            .child(Label::new("结束:"))
+                            .child(div().w(px(120.)).child(Input::new(&self.end_input).small()))
+                            // 排产人多选 Popover
+                            .child(self.render_users_popover(cx))
+                            // 运行
+                            .child(
+                                Button::new("btn-run")
+                                    .label("统计")
+                                    .primary()
+                                    .loading(self.running)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.run(window, cx)),
+                                    ),
+                            )
+                            // 复制/导出（有结果才可用，对照 Java 状态机）
+                            .child(
+                                Button::new("btn-copy")
+                                    .label("复制结果")
+                                    .secondary()
+                                    .disabled(!has_result)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.copy_result(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("btn-export")
+                                    .label("导出列表")
+                                    .secondary()
+                                    .disabled(!has_result)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.export_result(window, cx)
+                                    })),
                             ),
-                        ),
-                ),
+                    ) // 搜索行
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Label::new("🔍 搜索结果:"))
+                            .child(
+                                div()
+                                    .w(px(200.))
+                                    .child(Input::new(&self.search_input).small().cleanable(true)),
+                            ),
+                    ),
             )
             // ===== 中部：主表格 =====
             .child(div().flex_1().min_h_0().child(DataTable::new(&self.table)))
@@ -672,7 +709,11 @@ mod tests {
     use super::*;
 
     /// 固定基准日期 2026-11-27（非月末/年初，避免边界巧合）
-    const T: SimpleDate = SimpleDate { y: 2026, m: 11, d: 27 };
+    const T: SimpleDate = SimpleDate {
+        y: 2026,
+        m: 11,
+        d: 27,
+    };
 
     #[test]
     fn should_return_month_first_and_last_when_this_month() {
@@ -705,7 +746,11 @@ mod tests {
     #[test]
     fn should_clamp_day_when_last_month_of_short_month() {
         // 3 月末基准减一月：Java minusMonths 钳制到 2 月末
-        let base = SimpleDate { y: 2026, m: 3, d: 31 };
+        let base = SimpleDate {
+            y: 2026,
+            m: 3,
+            d: 31,
+        };
         let (s, e) = preset_range(Preset::LastMonth, base);
         assert_eq!(s, "2026-02-01");
         assert_eq!(e, "2026-02-28");
@@ -713,7 +758,11 @@ mod tests {
 
     #[test]
     fn should_handle_year_rollover_when_last_month_in_january() {
-        let base = SimpleDate { y: 2026, m: 1, d: 15 };
+        let base = SimpleDate {
+            y: 2026,
+            m: 1,
+            d: 15,
+        };
         let (s, e) = preset_range(Preset::LastMonth, base);
         assert_eq!(s, "2025-12-01");
         assert_eq!(e, "2025-12-31");
@@ -723,11 +772,32 @@ mod tests {
 
     #[test]
     fn should_parse_valid_iso_date() {
-        assert_eq!(parse_ymd("2026-11-27"), Some(SimpleDate { y: 2026, m: 11, d: 27 }));
+        assert_eq!(
+            parse_ymd("2026-11-27"),
+            Some(SimpleDate {
+                y: 2026,
+                m: 11,
+                d: 27
+            })
+        );
         // 首尾空白容忍
-        assert_eq!(parse_ymd(" 2026-11-27 "), Some(SimpleDate { y: 2026, m: 11, d: 27 }));
+        assert_eq!(
+            parse_ymd(" 2026-11-27 "),
+            Some(SimpleDate {
+                y: 2026,
+                m: 11,
+                d: 27
+            })
+        );
         // 闰年 2 月 29 合法
-        assert_eq!(parse_ymd("2024-02-29"), Some(SimpleDate { y: 2024, m: 2, d: 29 }));
+        assert_eq!(
+            parse_ymd("2024-02-29"),
+            Some(SimpleDate {
+                y: 2024,
+                m: 2,
+                d: 29
+            })
+        );
     }
 
     // ===== civil_from_days 累计天数换算锚点（1970-01-01 / 2024-02-29）=====
@@ -735,13 +805,27 @@ mod tests {
     /// days 值与公历日期的互验锚点（Howard Hinnant 算法回归防护）
     #[test]
     fn should_return_epoch_when_days_zero() {
-        assert_eq!(civil_from_days(0), SimpleDate { y: 1970, m: 1, d: 1 });
+        assert_eq!(
+            civil_from_days(0),
+            SimpleDate {
+                y: 1970,
+                m: 1,
+                d: 1
+            }
+        );
     }
 
     /// 闰日锚点：2024-02-29 = 自纪元起第 19782 天
     #[test]
     fn should_return_leap_day_when_days_19782() {
-        assert_eq!(civil_from_days(19782), SimpleDate { y: 2024, m: 2, d: 29 });
+        assert_eq!(
+            civil_from_days(19782),
+            SimpleDate {
+                y: 2024,
+                m: 2,
+                d: 29
+            }
+        );
     }
 
     #[test]

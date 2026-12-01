@@ -9,9 +9,7 @@ mod utils;
 mod views;
 
 use gpui_kit::assets::Assets;
-use gpui_kit::{
-    AppContext as _, SharedString, WindowOptions,
-};
+use gpui_kit::{AppContext as _, SharedString, WindowOptions};
 
 use views::excel_diff_db::ExcelDiffDb;
 

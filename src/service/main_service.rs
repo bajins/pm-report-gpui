@@ -122,7 +122,8 @@ const DATE_REPLACE_KEY: &str = "--\tand phl.created_date >= '2025-01-01 00:00:00
 /// 项目编码占位键（含真实制表符）
 const PROJECT_CODES_REPLACE_KEY: &str = "--\tand pnp.pm_project_code in ('')";
 /// 排产人占位键（实际在 SQL 中仅出现 1 处，`replace` 语义为出现处全部替换）
-const ARRANGE_USERS_REPLACE_KEY: &str = "and emp.pm_arrange_user in ('PG1605125','PG1508090','PG1706192','PG1505071','PG2006471')";
+const ARRANGE_USERS_REPLACE_KEY: &str =
+    "and emp.pm_arrange_user in ('PG1605125','PG1508090','PG1706192','PG1505071','PG2006471')";
 
 /// 空白判断，等价 Java `StrUtil.isBlank`（空白字符视同空串）
 fn is_blank(s: &str) -> bool {
@@ -135,7 +136,12 @@ fn is_blank(s: &str) -> bool {
 /// - `end_date`：结束日期（如 `2025-03-31`），非空则拼入 `<= '<日期> 23:59:59'`
 /// - `project_codes`：非空时为 `('X','Y')` 形式的 IN 子句值，替换项目编码占位行
 /// - `arrange_users`：非空时为 `('P1','P2')` 形式的 IN 子句值，替换排产人占位行
-pub fn build_query_sql(start_date: &str, end_date: &str, project_codes: &str, arrange_users: &str) -> String {
+pub fn build_query_sql(
+    start_date: &str,
+    end_date: &str,
+    project_codes: &str,
+    arrange_users: &str,
+) -> String {
     let mut sql = MAIN_SQL.to_string();
     // 日期三分支：双非空取区间；仅开始取下界；仅结束取上界；全空保留占位注释行
     let (start_blank, end_blank) = (is_blank(start_date), is_blank(end_date));
@@ -145,17 +151,29 @@ pub fn build_query_sql(start_date: &str, end_date: &str, project_codes: &str, ar
             &format!(" and phl.created_date >= '{start_date} 00:00:00' AND phl.created_date <= '{end_date} 23:59:59'"),
         );
     } else if !start_blank {
-        sql = sql.replace(DATE_REPLACE_KEY, &format!(" and phl.created_date >= '{start_date} 00:00:00'"));
+        sql = sql.replace(
+            DATE_REPLACE_KEY,
+            &format!(" and phl.created_date >= '{start_date} 00:00:00'"),
+        );
     } else if !end_blank {
-        sql = sql.replace(DATE_REPLACE_KEY, &format!(" and phl.created_date <= '{end_date} 23:59:59'"));
+        sql = sql.replace(
+            DATE_REPLACE_KEY,
+            &format!(" and phl.created_date <= '{end_date} 23:59:59'"),
+        );
     }
     // 项目编码：非空才替换占位注释行
     if !is_blank(project_codes) {
-        sql = sql.replace(PROJECT_CODES_REPLACE_KEY, &format!(" and pnp.pm_project_code in {project_codes}"));
+        sql = sql.replace(
+            PROJECT_CODES_REPLACE_KEY,
+            &format!(" and pnp.pm_project_code in {project_codes}"),
+        );
     }
     // 排产人：非空才替换（占位键出现处全部替换）
     if !is_blank(arrange_users) {
-        sql = sql.replace(ARRANGE_USERS_REPLACE_KEY, &format!(" and emp.pm_arrange_user in {arrange_users}"));
+        sql = sql.replace(
+            ARRANGE_USERS_REPLACE_KEY,
+            &format!(" and emp.pm_arrange_user in {arrange_users}"),
+        );
     }
     sql
 }
@@ -167,7 +185,11 @@ pub fn codes_in_clause(codes: &[String]) -> String {
     if codes.is_empty() {
         return String::new();
     }
-    let joined = codes.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(",");
+    let joined = codes
+        .iter()
+        .map(|c| format!("'{c}'"))
+        .collect::<Vec<_>>()
+        .join(",");
     format!("({joined})")
 }
 

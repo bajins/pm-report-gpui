@@ -9,18 +9,18 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Textarea, TextareaState as KitTextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::TableState as KitTableState;
-use gpui_kit::component::input::TextareaState as KitTextareaState;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, Bounds, ClipboardItem, Context, Entity, IntoElement, ParentElement as _,
-    Pixels, Point, Render, SharedString, Styled as _, Window, WindowBounds, WindowOptions, div, open_window,
-    px, size,
+    Pixels, Point, Render, SharedString, Styled as _, Window, WindowBounds, WindowOptions, div,
+    open_window, px, size,
 };
 
 use crate::model::columns;
@@ -51,6 +51,8 @@ enum SourceStatus {
 pub struct ExcelDiffDb {
     /// 数据来源文件名显示（对照 filePathField，粘贴时显示「粘贴的数据」）
     file_path: String,
+    /// 粘贴弹窗文本框状态（视图持久持有，保证 Dialog 重绘时实体存活）
+    paste_input: Option<Entity<KitTextareaState>>,
     /// 暂存导入的原始数据（不直接显示在主界面）
     cached_data: Vec<RawData>,
     /// 数据来源状态
@@ -106,9 +108,14 @@ impl ExcelDiffDb {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // 回填持久化配置（json + keyring 密码）
         let cfg = load();
-        let mk_input = |text: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(text.to_string()))
-        };
+        let mk_input =
+            |text: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
+                cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(placeholder)
+                        .default_value(text.to_string())
+                })
+            };
         let ip_input = mk_input(&cfg.db.ip, "127.0.0.1", window, cx);
         // 端口输入限制为纯数字（F5）：validate 在每次输入时拦截非法字符
         let port_input = cx.new(|cx| {
@@ -138,11 +145,13 @@ impl ExcelDiffDb {
         let table = cx.new(|cx| KitTableState::new(delegate, window, cx));
 
         // 搜索框：变化即过滤（对照 Java setupSearch）
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词过滤..."));
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词过滤..."));
 
         // 直接以字面量作为构造函数返回值（避免 let this 中转）
         Self {
             file_path: "未选择文件".into(),
+            paste_input: None,
             cached_data: vec![],
             source_status: SourceStatus::Empty,
             source_text: "未加载数据".into(),
@@ -169,19 +178,22 @@ impl ExcelDiffDb {
         let table_data = self.table_data.clone();
         let cols = columns::project_dev_amount_columns();
         let table = self.table.clone();
-        cx.subscribe(&self.search_input, move |_this, input, ev: &gpui_kit::component::input::InputEvent, cx| {
-            if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
-                let text = input.read(cx).value().to_string();
-                // 取 delegate 当前排序，保证过滤后不丢排序（发现 2）
-                let sort = table.read(cx).delegate().sort;
-                table_data.update(cx, |state, _| {
-                    state.search = text;
-                    refresh_visible(state, cols, project_dev_amount_field);
-                    apply_sort(state, cols, project_dev_amount_field, sort);
-                });
-                cx.notify();
-            }
-        })
+        cx.subscribe(
+            &self.search_input,
+            move |_this, input, ev: &gpui_kit::component::input::InputEvent, cx| {
+                if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    // 取 delegate 当前排序，保证过滤后不丢排序（发现 2）
+                    let sort = table.read(cx).delegate().sort;
+                    table_data.update(cx, |state, _| {
+                        state.search = text;
+                        refresh_visible(state, cols, project_dev_amount_field);
+                        apply_sort(state, cols, project_dev_amount_field, sort);
+                    });
+                    cx.notify();
+                }
+            },
+        )
         .detach();
     }
 
@@ -233,7 +245,9 @@ impl ExcelDiffDb {
                 match rx.try_recv() {
                     Ok(v) => break v,
                     Err(mpsc::TryRecvError::Empty) => {
-                        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
                     }
                     Err(mpsc::TryRecvError::Disconnected) => break None,
                 }
@@ -252,12 +266,15 @@ impl ExcelDiffDb {
     }
 
     /// 粘贴数据 Dialog（对照 Java handlePasteData：TextArea + OK/取消）。
+    ///
+    /// 文本框实体存入视图字段持久持有：Dialog 的 content builder 会在弹窗层
+    /// 每次重绘时重新调用，局部实体在方法返回后即被释放，届时 upgrade 失败。
     fn paste_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let textarea = cx.new(|cx| {
-            KitTextareaState::new(window, cx)
-                .placeholder("在此处 Ctrl+V 粘贴...")
-        });
-        let weak_text = textarea.downgrade();
+        // 每次打开重建文本框，避免残留上次粘贴内容（对照 Java「自动清空旧数据」）
+        self.paste_input = Some(
+            cx.new(|cx| KitTextareaState::new(window, cx).placeholder("在此处 Ctrl+V 粘贴...")),
+        );
+        let weak_text = self.paste_input.as_ref().unwrap().downgrade();
         let weak_view = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, _| {
             let weak = weak_text.clone();
@@ -266,13 +283,12 @@ impl ExcelDiffDb {
                 .title("粘贴 Excel 数据")
                 .overlay(true)
                 .content(move |content, _, _| {
-                    content.child(
-                        div().p_4().size_full().child(
-                            gpui_kit::component::input::Textarea::new(
-                                &weak.upgrade().expect("粘贴文本框已释放"),
-                            ),
-                        ),
-                    )
+                    // builder 每次重绘都可能调用：实体已被视图持有，此处仅降级不 panic
+                    let child = weak
+                        .upgrade()
+                        .map(|t| div().p_4().size_full().child(Textarea::new(&t)))
+                        .unwrap_or_else(|| div().p_4().child("文本框不可用"));
+                    content.child(child)
                 })
                 .button_props(
                     gpui_kit::component::dialog::DialogButtonProps::default()
@@ -281,15 +297,15 @@ impl ExcelDiffDb {
                         .on_ok({
                             let weak_text = weak_text.clone();
                             move |_, _, cx| {
-                            // 确定：读出文本并走加载数据流程
-                            let text = weak_text
-                                .upgrade()
-                                .map(|t| t.read(cx).value().to_string())
-                                .unwrap_or_default();
-                            let _ = thiz.update_in(cx, |this, window, cx| {
-                                this.load_data(None, Some(text), window, cx);
-                            });
-                            true
+                                // 确定：读出文本并走加载数据流程
+                                let text = weak_text
+                                    .upgrade()
+                                    .map(|t| t.read(cx).value().to_string())
+                                    .unwrap_or_default();
+                                let _ = thiz.update_in(cx, |this, window, cx| {
+                                    this.load_data(None, Some(text), window, cx);
+                                });
+                                true
                             }
                         }),
                 )
@@ -316,7 +332,11 @@ impl ExcelDiffDb {
         self.table_data.update(cx, |state, _| {
             state.rows.clear();
             state.search.clear();
-            refresh_visible(state, columns::project_dev_amount_columns(), project_dev_amount_field);
+            refresh_visible(
+                state,
+                columns::project_dev_amount_columns(),
+                project_dev_amount_field,
+            );
         });
         self.result_ready = false;
         self.source_status = SourceStatus::Parsing;
@@ -385,10 +405,7 @@ impl ExcelDiffDb {
     fn test_conn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cfg = self.read_db_config(cx);
         // 简单校验（对照 StrUtil.hasBlank）
-        if cfg.ip.trim().is_empty()
-            || cfg.port.trim().is_empty()
-            || cfg.db_name.trim().is_empty()
-        {
+        if cfg.ip.trim().is_empty() || cfg.port.trim().is_empty() || cfg.db_name.trim().is_empty() {
             window.push_notification(
                 Notification::error("配置错误").title("请完善数据库连接信息"),
                 cx,
@@ -411,10 +428,15 @@ impl ExcelDiffDb {
                         this.conn_ok = true;
                         window.push_notification(Notification::success("数据库连接测试成功"), cx);
                         // 持久化配置（json 不含密码；密码单独入 keyring）
-                        save(&crate::utils::config::AppConfig { db: this.read_db_config(cx) });
+                        save(&crate::utils::config::AppConfig {
+                            db: this.read_db_config(cx),
+                        });
                     }
                     Err(msg) => {
-                        window.push_notification(Notification::error(&msg).title("数据库连接测试失败"), cx);
+                        window.push_notification(
+                            Notification::error(&msg).title("数据库连接测试失败"),
+                            cx,
+                        );
                     }
                 }
                 cx.notify();
@@ -437,7 +459,10 @@ impl ExcelDiffDb {
     /// 运行比对查询（异步；对照 Java handleRun 的 Task<Void> 后台流程）。
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.cached_data.is_empty() {
-            window.push_notification(Notification::error("无数据，请先导入/粘贴").title("提示"), cx);
+            window.push_notification(
+                Notification::error("无数据，请先导入/粘贴").title("提示"),
+                cx,
+            );
             return;
         }
         self.running = true;
@@ -471,30 +496,30 @@ impl ExcelDiffDb {
                 Err(e) => Err(format!("创建运行时失败: {e}")),
             }
             .map(|rows| {
-                    let total = rows.len();
-                    let list: Vec<ProjectDevAmountData> = rows
-                        .into_iter()
-                        .map(|dev| {
-                            // 个人金额 = 项目金额 × 工时占比（无项目金额时留空，对照 Java prjAmount == null）
-                            let prj_amount = amount_map
-                                .get(&dev.pm_project_code)
-                                .cloned()
-                                .unwrap_or_default();
-                            let uj_amount = if prj_amount.is_empty() {
-                                String::new()
-                            } else {
-                                calc_uj_amount(&prj_amount, &dev.pm_dev_hours, &dev.pm_prj_hours)
-                                    .unwrap_or_default()
-                            };
-                            ProjectDevAmountData {
-                                dev,
-                                prj_amount,
-                                uj_amount,
-                            }
-                        })
-                        .collect();
-                    (list, total)
-                });
+                let total = rows.len();
+                let list: Vec<ProjectDevAmountData> = rows
+                    .into_iter()
+                    .map(|dev| {
+                        // 个人金额 = 项目金额 × 工时占比（无项目金额时留空，对照 Java prjAmount == null）
+                        let prj_amount = amount_map
+                            .get(&dev.pm_project_code)
+                            .cloned()
+                            .unwrap_or_default();
+                        let uj_amount = if prj_amount.is_empty() {
+                            String::new()
+                        } else {
+                            calc_uj_amount(&prj_amount, &dev.pm_dev_hours, &dev.pm_prj_hours)
+                                .unwrap_or_default()
+                        };
+                        ProjectDevAmountData {
+                            dev,
+                            prj_amount,
+                            uj_amount,
+                        }
+                    })
+                    .collect();
+                (list, total)
+            });
 
             let _ = this.update_in(cx, |this, window, cx| {
                 this.running = false;
@@ -521,10 +546,7 @@ impl ExcelDiffDb {
                     }
                     Err(msg) => {
                         this.status_text = "运行出错".into();
-                        window.push_notification(
-                            Notification::error(&msg).title("运行失败"),
-                            cx,
-                        );
+                        window.push_notification(Notification::error(&msg).title("运行失败"), cx);
                     }
                 }
                 cx.notify();
@@ -561,8 +583,7 @@ impl ExcelDiffDb {
             |window, cx| {
                 // 构建后挂接搜索订阅（与主视图同模式）
                 cx.new(|cx| {
-                    let mut view =
-                        super::work_hour_count::WorkHourCount::new(cfg, window, cx);
+                    let mut view = super::work_hour_count::WorkHourCount::new(cfg, window, cx);
                     view.watch_search(cx);
                     view
                 })
@@ -635,7 +656,9 @@ impl ExcelDiffDb {
                 match rx.try_recv() {
                     Ok(v) => break v,
                     Err(mpsc::TryRecvError::Empty) => {
-                        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(100))
+                            .await;
                     }
                     Err(mpsc::TryRecvError::Disconnected) => break None,
                 }
@@ -838,11 +861,16 @@ impl Render for ExcelDiffDb {
                             // 深色模式切换入口（F3）：读当前全局主题模式，点击取反
                             .child(
                                 Button::new("btn-theme")
-                                    .label(if gpui_kit::component::theme::Theme::global(cx).mode.is_dark() {
-                                        "☀ 浅色"
-                                    } else {
-                                        "🌙 深色"
-                                    })
+                                    .label(
+                                        if gpui_kit::component::theme::Theme::global(cx)
+                                            .mode
+                                            .is_dark()
+                                        {
+                                            "☀ 浅色"
+                                        } else {
+                                            "🌙 深色"
+                                        },
+                                    )
                                     .secondary()
                                     .on_click(cx.listener(|_, _, window, cx| {
                                         let dark = gpui_kit::component::theme::Theme::global(cx)
@@ -962,7 +990,7 @@ impl Render for ExcelDiffDb {
                                         this.ut_amount(window, cx)
                                     })),
                             ),
-                    )
+                    ),
             )
             // ===== 中部：主表格 =====
             .child(

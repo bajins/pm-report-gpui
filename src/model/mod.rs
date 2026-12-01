@@ -9,7 +9,7 @@ pub mod user_amount;
 // 统一导出模型类型与列定义，供后续视图/服务任务引用
 #[allow(unused_imports)]
 pub use columns::{
-    project_dev_amount_columns, project_dev_columns, raw_data_columns, user_amount_columns, ColDef,
+    ColDef, project_dev_amount_columns, project_dev_columns, raw_data_columns, user_amount_columns,
 };
 #[allow(unused_imports)]
 pub use project_dev::{ProjectDevAmountData, ProjectDevData};

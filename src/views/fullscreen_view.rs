@@ -9,20 +9,20 @@
 
 use std::sync::mpsc;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState, InputEvent};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{DataTable, TableState as KitTableState};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Window, div, px,
 };
 
-use crate::model::columns;
 use crate::model::ProjectDevAmountData;
+use crate::model::columns;
 use crate::utils::export::{rows_to_csv, rows_to_tsv};
 use crate::utils::table_helper::{GenericDelegate, TableState, apply_sort, refresh_visible};
 
@@ -67,7 +67,8 @@ impl FullscreenView {
             cx.observe(&shared, move |this, shared, cx| {
                 let rows = shared.read(cx).rows.clone();
                 data.update(cx, |state, _| state.rows = rows);
-                this.table.update(cx, |kit, cx| kit.delegate_mut().refresh(cx));
+                this.table
+                    .update(cx, |kit, cx| kit.delegate_mut().refresh(cx));
                 cx.notify();
             })
             .detach();
@@ -250,17 +251,17 @@ impl Render for FullscreenView {
                         Button::new("btn-copy")
                             .label("复制结果")
                             .secondary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.copy_result(window, cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.copy_result(window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("btn-export")
                             .label("导出列表")
                             .secondary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.export_result(window, cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.export_result(window, cx)),
+                            ),
                     )
                     .child(
                         Label::new(SharedString::from(self.status_line(cx)))

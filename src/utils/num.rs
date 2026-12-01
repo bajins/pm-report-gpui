@@ -56,7 +56,9 @@ pub fn calc_uj_amount(prj_amount: &str, dev_hours: &str, prj_hours: &str) -> Opt
     }
     let dev: Decimal = dev_hours.trim().parse().ok()?;
     // 工时占比：除法后立即舍入到 6 位（与 Java divide(scale, HALF_UP) 一致）
-    let whp = dev.div(prj).round_dp_with_strategy(6, RoundingStrategy::MidpointAwayFromZero);
+    let whp = dev
+        .div(prj)
+        .round_dp_with_strategy(6, RoundingStrategy::MidpointAwayFromZero);
     // 金额 = 总金额 × 占比，再舍入到 2 位
     let uj = amount
         .mul(whp)

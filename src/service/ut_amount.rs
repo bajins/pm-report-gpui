@@ -38,21 +38,19 @@ pub fn aggregate(rows: &[ProjectDevAmountData]) -> Vec<UserAmountData> {
         }
         let user_code = row.dev.user_code.as_str();
         // 首次出现的用户：以该行带出展示字段并初始化计数
-        sum_map
-            .entry(user_code)
-            .or_insert_with(|| UserAmountData {
-                user_code: row.dev.user_code.clone(),
-                user_name: row.dev.user_name.clone(),
-                dev_region: row.dev.dev_region.clone(),
-                dept_code: row.dev.dept_code.clone(),
-                dept_name: row.dev.dept_name.clone(),
-                parent_dept_code: row.dev.parent_dept_code.clone(),
-                parent_dept_name: row.dev.parent_dept_name.clone(),
-                total_prj_qty: "0".to_string(),
-                lead_prj_qty: "0".to_string(),
-                asst_prj_qty: "0".to_string(),
-                amount: "0".to_string(),
-            });
+        sum_map.entry(user_code).or_insert_with(|| UserAmountData {
+            user_code: row.dev.user_code.clone(),
+            user_name: row.dev.user_name.clone(),
+            dev_region: row.dev.dev_region.clone(),
+            dept_code: row.dev.dept_code.clone(),
+            dept_name: row.dev.dept_name.clone(),
+            parent_dept_code: row.dev.parent_dept_code.clone(),
+            parent_dept_name: row.dev.parent_dept_name.clone(),
+            total_prj_qty: "0".to_string(),
+            lead_prj_qty: "0".to_string(),
+            asst_prj_qty: "0".to_string(),
+            amount: "0".to_string(),
+        });
         amounts.entry(user_code).or_insert(Decimal::ZERO);
 
         // 同一用户同一项目只计一次
@@ -63,10 +61,12 @@ pub fn aggregate(rows: &[ProjectDevAmountData]) -> Vec<UserAmountData> {
         let sum = sum_map.get_mut(user_code).expect("分组行已在上方初始化");
         if row.dev.user_code == row.dev.lead_user_code {
             // 主担项目
-            sum.lead_prj_qty = (sum.lead_prj_qty.parse::<u32>().expect("计数恒为合法整数") + 1).to_string();
+            sum.lead_prj_qty =
+                (sum.lead_prj_qty.parse::<u32>().expect("计数恒为合法整数") + 1).to_string();
         } else {
             // 协从项目
-            sum.asst_prj_qty = (sum.asst_prj_qty.parse::<u32>().expect("计数恒为合法整数") + 1).to_string();
+            sum.asst_prj_qty =
+                (sum.asst_prj_qty.parse::<u32>().expect("计数恒为合法整数") + 1).to_string();
         }
         prj_qty_set.insert(key);
         // total = 主担 + 协从
@@ -94,7 +94,13 @@ mod tests {
     use crate::model::ProjectDevData;
 
     /// 构造一行明细：仅填聚合相关字段，其余留空
-    fn row(user_code: &str, pm_project_code: &str, lead_user_code: &str, prj_amount: &str, uj_amount: &str) -> ProjectDevAmountData {
+    fn row(
+        user_code: &str,
+        pm_project_code: &str,
+        lead_user_code: &str,
+        prj_amount: &str,
+        uj_amount: &str,
+    ) -> ProjectDevAmountData {
         ProjectDevAmountData {
             dev: ProjectDevData {
                 user_code: user_code.to_string(),
@@ -202,7 +208,10 @@ mod tests {
     #[test]
     fn should_return_empty_when_all_prj_amount_blank() {
         // 全部 prj_amount 为 blank：无任何分组（Java sumOnlyMap.isEmpty 分支）
-        let rows = vec![row("U1", "P1", "U1", "", "1"), row("U2", "P1", "U1", "  ", "2")];
+        let rows = vec![
+            row("U1", "P1", "U1", "", "1"),
+            row("U2", "P1", "U1", "  ", "2"),
+        ];
         assert!(aggregate(&rows).is_empty());
     }
 }

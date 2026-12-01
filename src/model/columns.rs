@@ -11,7 +11,11 @@ pub struct ColDef {
 impl ColDef {
     /// 便捷构造：`ColDef::new("表头", 100.0, false)`
     pub const fn new(name: &'static str, width: f32, numeric: bool) -> Self {
-        Self { name, width, numeric }
+        Self {
+            name,
+            width,
+            numeric,
+        }
     }
 }
 
@@ -122,10 +126,7 @@ mod tests {
     fn should_match_java_tablecol_when_raw_data_columns() {
         assert_cols(
             raw_data_columns(),
-            &[
-                ("项目编码", 200., false),
-                ("项目金额", 200., true),
-            ],
+            &[("项目编码", 200., false), ("项目金额", 200., true)],
         );
     }
 
@@ -164,8 +165,22 @@ mod tests {
         assert_eq!(cols.len(), 21);
         // 19 列 + 项目金额 + 个人金额，末三列校验
         assert_eq!(cols[18].name, "项目总工时");
-        assert_eq!(cols[19], ColDef { name: "项目金额", width: 120., numeric: true });
-        assert_eq!(cols[20], ColDef { name: "个人金额", width: 120., numeric: true });
+        assert_eq!(
+            cols[19],
+            ColDef {
+                name: "项目金额",
+                width: 120.,
+                numeric: true
+            }
+        );
+        assert_eq!(
+            cols[20],
+            ColDef {
+                name: "个人金额",
+                width: 120.,
+                numeric: true
+            }
+        );
     }
 
     #[test]

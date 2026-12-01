@@ -1,16 +1,19 @@
 //! 第二窗口视图：原始数据预览与个人结案金额列表（对照 Java handlePreviewData /
 //! handleUtAmount 内的临时 Stage）。两者共用通用表格基建，仅列定义与数据不同。
 
+use gpui_kit::AppContext as _;
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::table::{DataTable, TableState as KitTableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::AppContext as _;
-use gpui_kit::component::input::InputEvent;
-use gpui_kit::{Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div};
+use gpui_kit::{
+    Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
+    div,
+};
 
-use crate::model::columns;
 use crate::model::RawData;
+use crate::model::columns;
 use crate::utils::table_helper::{GenericDelegate, TableState, refresh_visible};
 
 /// 原始数据预览窗口：搜索框 + RawData 两列表格。
@@ -63,7 +66,11 @@ impl RawPreviewView {
         })
         .detach();
 
-        Self { data, table, search }
+        Self {
+            data,
+            table,
+            search,
+        }
     }
 
     /// 状态栏文案（M6 双语义）：有过滤词时「过滤后 N 条」，否则「共 N 条」。
@@ -90,7 +97,9 @@ impl Render for RawPreviewView {
                     .items_center()
                     .child(Label::new("🔍 过滤:"))
                     .child(
-                        div().w(gpui_kit::px(200.)).child(Input::new(&self.search).small()),
+                        div()
+                            .w(gpui_kit::px(200.))
+                            .child(Input::new(&self.search).small()),
                     )
                     .child(
                         Label::new(SharedString::from(self.status_line(cx)))

@@ -53,7 +53,10 @@ pub async fn connect(cfg: &DbConfig) -> Result<Client, String> {
 ///   `stripTrailingZeros().toPlainString()` 语义；数字列直接 `to_string` 后去尾零
 /// - 无法单测：依赖真实数据库，标注为集成层
 pub async fn query_rows(client: &Client, sql: &str) -> Result<Vec<ProjectDevData>, String> {
-    let rows = client.query(sql, &[]).await.map_err(|e| format!("查询执行失败: {e}"))?;
+    let rows = client
+        .query(sql, &[])
+        .await
+        .map_err(|e| format!("查询执行失败: {e}"))?;
     Ok(rows
         .iter()
         .map(|row| {

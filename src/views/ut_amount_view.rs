@@ -6,20 +6,20 @@
 
 use std::sync::mpsc;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState, InputEvent};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{DataTable, TableState as KitTableState};
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Window, div, px,
 };
 
-use crate::model::columns;
 use crate::model::UserAmountData;
+use crate::model::columns;
 use crate::utils::export::{rows_to_csv, rows_to_tsv};
 use crate::utils::table_helper::{GenericDelegate, TableState, refresh_visible};
 
@@ -82,7 +82,11 @@ impl UtAmountView {
         })
         .detach();
 
-        Self { data, table, search }
+        Self {
+            data,
+            table,
+            search,
+        }
     }
 
     /// 状态栏文案（M6 双语义）：有过滤词时「过滤后 N 条」，否则「共 N 条」。
@@ -199,17 +203,17 @@ impl Render for UtAmountView {
                         Button::new("btn-copy")
                             .label("复制结果")
                             .secondary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.copy_result(window, cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.copy_result(window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("btn-export")
                             .label("导出列表")
                             .secondary()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.export_result(window, cx)
-                            })),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.export_result(window, cx)),
+                            ),
                     )
                     .child(
                         Label::new(SharedString::from(self.status_line(cx)))

@@ -8,8 +8,8 @@
 
 use std::path::Path;
 
-use calamine::{Data, Range, Reader, open_workbook, Xlsx};
 use crate::model::RawData;
+use calamine::{Data, Range, Reader, Xlsx, open_workbook};
 
 /// 解析 Excel 文件第一个 sheet：跳过首行表头，取前两列生成 `RawData` 列表。
 ///
@@ -31,11 +31,9 @@ pub fn parse_excel(path: &Path) -> Result<Vec<RawData>, String> {
     Ok(range
         .rows()
         .skip(1)
-        .map(|row| {
-            RawData {
-                pm_project_code: cell_to_string(row.first()),
-                prj_amount: cell_to_string(row.get(1)),
-            }
+        .map(|row| RawData {
+            pm_project_code: cell_to_string(row.first()),
+            prj_amount: cell_to_string(row.get(1)),
         })
         .collect())
 }
@@ -147,7 +145,10 @@ mod tests {
         let result = parse_excel(&path);
         assert!(result.is_err());
         let msg = result.unwrap_err();
-        assert!(msg.contains("无法解析") || msg.contains("读取工作表"), "错误消息应为中文可读：{msg}");
+        assert!(
+            msg.contains("无法解析") || msg.contains("读取工作表"),
+            "错误消息应为中文可读：{msg}"
+        );
     }
 
     #[test]
@@ -175,7 +176,10 @@ mod tests {
     fn should_format_large_integer_without_scientific_when_huge_number() {
         // 超过 1e15 的整数不截断为 i64，需保持十进制展开无科学计数法
         let s = format_number_cell(1234567890123456.0);
-        assert!(!s.contains('e') && !s.contains('E'), "不应出现科学计数法：{s}");
+        assert!(
+            !s.contains('e') && !s.contains('E'),
+            "不应出现科学计数法：{s}"
+        );
         assert!(s.starts_with("1234567890123456"), "十进制展开错误：{s}");
     }
 

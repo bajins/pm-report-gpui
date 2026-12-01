@@ -16,10 +16,13 @@ use std::collections::{BTreeSet, HashMap};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::table::{Column, ColumnSort, TableDelegate};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit::{App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px};
+use gpui_kit::component::table::{Column, ColumnSort, TableDelegate};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::{
+    App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
+    px,
+};
 
 use crate::model::columns::ColDef;
 use crate::utils::num::cmp_numeric_blank_first;
@@ -38,8 +41,6 @@ pub struct TableState<T> {
     /// 过滤（搜索 ∩ 列过滤）后的可见行索引（指向 `rows` 的下标）
     pub visible: Vec<usize>,
 }
-
-
 
 /// 重建可见行索引：全局搜索 ∩ 逐列勾选过滤。
 ///
@@ -67,8 +68,8 @@ pub fn refresh_visible<T>(
         .filter(|(_, row)| {
             // 全局搜索：行内任一字段包含关键词（忽略大小写）
             if !keyword.is_empty() {
-                let hit = (0..cols.len())
-                    .any(|c| field_getter(row, c).to_lowercase().contains(&keyword));
+                let hit =
+                    (0..cols.len()).any(|c| field_getter(row, c).to_lowercase().contains(&keyword));
                 if !hit {
                     return false;
                 }
@@ -107,11 +108,7 @@ pub fn apply_sort<T>(
         } else {
             va.cmp(vb)
         };
-        if desc {
-            ord.reverse()
-        } else {
-            ord
-        }
+        if desc { ord.reverse() } else { ord }
     });
 }
 
@@ -228,6 +225,19 @@ impl<T: 'static> GenericDelegate<T> {
                             .into_any_element()
                     })
                     .collect();
+                // 空数据/未加载时显示占位提示，避免弹出空白面板
+                if values.is_empty() {
+                    return v_flex()
+                        .p_2()
+                        .w(px(180.))
+                        .child(
+                            h_flex()
+                                .py_1()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("暂无可筛选的数据"),
+                        )
+                        .into_any_element();
+                }
                 // 值多时带滚动条（max_h 300px）
                 v_flex()
                     .p_2()
@@ -332,15 +342,28 @@ mod tests {
 
     fn rows() -> Vec<Row> {
         vec![
-            Row { code: "A".into(), name: "苹果".into() },
-            Row { code: "B".into(), name: "香蕉".into() },
-            Row { code: "C".into(), name: "苹果汁".into() },
+            Row {
+                code: "A".into(),
+                name: "苹果".into(),
+            },
+            Row {
+                code: "B".into(),
+                name: "香蕉".into(),
+            },
+            Row {
+                code: "C".into(),
+                name: "苹果汁".into(),
+            },
         ]
     }
 
     #[test]
     fn should_show_single_row_when_search_hits_one() {
-        let mut state = TableState { rows: rows(), search: "香蕉".into(), ..Default::default() };
+        let mut state = TableState {
+            rows: rows(),
+            search: "香蕉".into(),
+            ..Default::default()
+        };
         refresh_visible(&mut state, &COLS, getter);
         assert_eq!(state.visible, vec![1]);
     }
@@ -348,7 +371,11 @@ mod tests {
     #[test]
     fn should_match_any_column_ignore_case_when_search() {
         // 大小写归一：小写关键词命中大写编码
-        let mut state = TableState { rows: rows(), search: "b".into(), ..Default::default() };
+        let mut state = TableState {
+            rows: rows(),
+            search: "b".into(),
+            ..Default::default()
+        };
         refresh_visible(&mut state, &COLS, getter);
         assert_eq!(state.visible, vec![1]);
     }
@@ -382,7 +409,10 @@ mod tests {
     #[test]
     fn should_show_all_when_no_filter() {
         // 全空（搜索空 + 无列过滤）→ 全部可见
-        let mut state = TableState { rows: rows(), ..Default::default() };
+        let mut state = TableState {
+            rows: rows(),
+            ..Default::default()
+        };
         refresh_visible(&mut state, &COLS, getter);
         assert_eq!(state.visible, vec![0, 1, 2]);
         // 空表 → 空索引
@@ -394,7 +424,11 @@ mod tests {
     #[test]
     fn should_report_status_text_with_visible_count() {
         // 状态计数文案：过滤后 N 条（对照 Java statusLabel「过滤后 N 条」）
-        let mut state = TableState { rows: rows(), search: "苹果".into(), ..Default::default() };
+        let mut state = TableState {
+            rows: rows(),
+            search: "苹果".into(),
+            ..Default::default()
+        };
         refresh_visible(&mut state, &COLS, getter);
         let text = format!("过滤后 {} 条", state.visible.len());
         assert_eq!(text, "过滤后 2 条");
