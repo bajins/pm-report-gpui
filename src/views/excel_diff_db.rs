@@ -828,18 +828,59 @@ impl Render for ExcelDiffDb {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            // ===== 顶部：三行分组 =====
+            // ===== 顶部：紧凑分组（无标题行，行尾仅主题切换）=====
             .child(
                 v_flex()
                     .p_3()
                     .gap_2()
-                    // 1. 数据来源
+                    // 第一行：数据库配置输入 + 主题切换（行尾唯一的非左侧元素）
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(Label::new("1. 数据来源 (二选一)"))
+                            .child(db_field("IP:", &self.ip_input, px(150.)))
+                            .child(db_field("端口:", &self.port_input, px(60.)))
+                            .child(db_field("库名:", &self.db_name_input, px(150.)))
+                            .child(db_field("用户:", &self.user_input, px(150.)))
+                            .child(db_field("密码:", &self.password_input, px(150.)))
+                            // 垫片：主题按钮推到行尾
                             .child(div().flex_1())
+                            // 深色模式切换入口（F3）：读当前全局主题模式，点击取反
+                            .child(
+                                Button::new("btn-theme")
+                                    .label(
+                                        if gpui_kit::component::theme::Theme::global(cx)
+                                            .mode
+                                            .is_dark()
+                                        {
+                                            "☀ 浅色"
+                                        } else {
+                                            "🌙 深色"
+                                        },
+                                    )
+                                    .secondary()
+                                    .on_click(cx.listener(|_, _, window, cx| {
+                                        let dark = gpui_kit::component::theme::Theme::global(cx)
+                                            .mode
+                                            .is_dark();
+                                        gpui_kit::component::theme::Theme::change(
+                                            if dark {
+                                                gpui_kit::component::theme::ThemeMode::Light
+                                            } else {
+                                                gpui_kit::component::theme::ThemeMode::Dark
+                                            },
+                                            Some(window),
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    // 第二行：数据来源（左）+ 操作按钮组（左）
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
                             .child(
                                 Label::new(SharedString::from(self.file_path.clone()))
                                     .text_color(cx.theme().muted_foreground),
@@ -872,89 +913,43 @@ impl Render for ExcelDiffDb {
                             .child(
                                 Label::new(SharedString::from(self.source_text.clone()))
                                     .text_color(source_color),
-                            )
-                            // 深色模式切换入口（F3）：读当前全局主题模式，点击取反
+                            ),
+                    )
+                    // 第三行：数据库操作按钮组（左对齐）
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
                             .child(
-                                Button::new("btn-theme")
-                                    .label(
-                                        if gpui_kit::component::theme::Theme::global(cx)
-                                            .mode
-                                            .is_dark()
-                                        {
-                                            "☀ 浅色"
-                                        } else {
-                                            "🌙 深色"
-                                        },
-                                    )
+                                Button::new("btn-test-conn")
+                                    .label("测试连接")
                                     .secondary()
-                                    .on_click(cx.listener(|_, _, window, cx| {
-                                        let dark = gpui_kit::component::theme::Theme::global(cx)
-                                            .mode
-                                            .is_dark();
-                                        gpui_kit::component::theme::Theme::change(
-                                            if dark {
-                                                gpui_kit::component::theme::ThemeMode::Light
-                                            } else {
-                                                gpui_kit::component::theme::ThemeMode::Dark
-                                            },
-                                            Some(window),
-                                            cx,
-                                        );
-                                        cx.notify();
+                                    .loading(self.testing)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.test_conn(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("btn-run")
+                                    .label("个人项目金额")
+                                    .primary()
+                                    .loading(self.running)
+                                    .disabled(!btn.run)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.run(window, cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("btn-work-hour")
+                                    .label("工时统计")
+                                    .secondary()
+                                    .disabled(!btn.work_hour)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_work_hour(window, cx)
                                     })),
                             ),
                     )
-                    // 2. 数据库配置
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .child(Label::new("2. 数据库配置（PostgreSQL）"))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(db_field("IP:", &self.ip_input, px(150.)))
-                                    .child(db_field("端口:", &self.port_input, px(60.)))
-                                    .child(db_field("库名:", &self.db_name_input, px(150.)))
-                                    .child(db_field("用户:", &self.user_input, px(150.)))
-                                    .child(db_field("密码:", &self.password_input, px(150.))),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap_4()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        Button::new("btn-test-conn")
-                                            .label("测试连接")
-                                            .secondary()
-                                            .loading(self.testing)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.test_conn(window, cx)
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("btn-run")
-                                            .label("个人项目金额")
-                                            .primary()
-                                            .loading(self.running)
-                                            .disabled(!btn.run)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.run(window, cx)
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("btn-work-hour")
-                                            .label("工时统计")
-                                            .secondary()
-                                            .disabled(!btn.work_hour)
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.open_work_hour(window, cx)
-                                            })),
-                                    ),
-                            ),
-                    )
-                    // 3. 操作按钮：左「数据操作组」，右「视图组」（M4 拆分）
+                    // 第四行：数据操作组（复制/导出/搜索）+ 视图组（全屏/结案金额）
                     .child(
                         h_flex()
                             .gap_2()
