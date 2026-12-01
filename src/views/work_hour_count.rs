@@ -617,7 +617,7 @@ impl Render for WorkHourCount {
                             // 运行
                             .child(
                                 Button::new("btn-run")
-                                    .label("统计")
+                                    .label("查询")
                                     .primary()
                                     .loading(self.running)
                                     .on_click(

@@ -267,48 +267,63 @@ impl ExcelDiffDb {
 
     /// 粘贴数据 Dialog（对照 Java handlePasteData：TextArea + OK/取消）。
     ///
+    /// 用 `AlertDialog` 而非普通 `Dialog`：普通 Dialog 的 `button_props` 只注册
+    /// 回调不渲染按钮，AlertDialog 才会自动生成「确定/取消」footer 按钮。
     /// 文本框实体存入视图字段持久持有：Dialog 的 content builder 会在弹窗层
     /// 每次重绘时重新调用，局部实体在方法返回后即被释放，届时 upgrade 失败。
     fn paste_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 每次打开重建文本框，避免残留上次粘贴内容（对照 Java「自动清空旧数据」）
-        self.paste_input = Some(
-            cx.new(|cx| KitTextareaState::new(window, cx).placeholder("在此处 Ctrl+V 粘贴...")),
-        );
+        // 弹窗尺寸对照 Java：pane.setPrefSize(父窗口宽高 × 0.8)
+        let parent = window.bounds();
+        let dlg_w = parent.size.width * 0.8;
+        let dlg_h = parent.size.height * 0.8;
+        // 每次打开重建文本框，避免残留上次粘贴内容（对照 Java「自动清空旧数据」）；
+        // 高度 = 弹窗高 − 标题/提示/footer 占位（经验值 140px），确保文本框占满弹窗主体
+        self.paste_input = Some(cx.new(|cx| {
+            KitTextareaState::new(window, cx)
+                .placeholder("在此处 Ctrl+V 粘贴...")
+                .rows(8)
+        }));
         let weak_text = self.paste_input.as_ref().unwrap().downgrade();
         let weak_view = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, _| {
             let weak = weak_text.clone();
             let thiz = weak_view.clone();
-            dialog
+            alert
                 .title("粘贴 Excel 数据")
-                .overlay(true)
+                // 对照 Java setHeaderText 提示行
+                .description("请将 Excel 中的数据复制并粘贴到下方 (自动清空旧数据)")
+                .confirm()
+                .ok_text("确定")
+                .cancel_text("取消")
+                // 文本框高度需在编译期定长：改用内容填充法，弹窗高度由文本框撑起。
+                // 先设定弹窗宽度（80%），再让文本框以固定行距撑出 ≈80% 高度
+                .width(dlg_w)
+                .on_ok({
+                    let weak_text = weak_text.clone();
+                    move |_, _, cx| {
+                        // 确定：读出文本并走加载数据流程
+                        let text = weak_text
+                            .upgrade()
+                            .map(|t| t.read(cx).value().to_string())
+                            .unwrap_or_default();
+                        let _ = thiz.update_in(cx, |this, window, cx| {
+                            this.load_data(None, Some(text), window, cx);
+                        });
+                        true
+                    }
+                })
                 .content(move |content, _, _| {
-                    // builder 每次重绘都可能调用：实体已被视图持有，此处仅降级不 panic
-                    let child = weak
-                        .upgrade()
-                        .map(|t| div().p_4().size_full().child(Textarea::new(&t)))
-                        .unwrap_or_else(|| div().p_4().child("文本框不可用"));
+                    // builder 每次重绘都可能调用：实体已被视图持有，此处仅降级不 panic。
+                    // 文本框高度 = 弹窗目标高 − 标题/提示/footer 占位（对照 Java 80% 内容区）
+                    let child = weak.upgrade().map(|t| {
+                        div()
+                            .p_4()
+                            .size_full()
+                            .child(Textarea::new(&t).h((dlg_h - px(140.)).max(px(160.))))
+                    });
+                    let child = child.unwrap_or_else(|| div().p_4().child("文本框不可用"));
                     content.child(child)
                 })
-                .button_props(
-                    gpui_kit::component::dialog::DialogButtonProps::default()
-                        .ok_text("确定")
-                        .cancel_text("取消")
-                        .on_ok({
-                            let weak_text = weak_text.clone();
-                            move |_, _, cx| {
-                                // 确定：读出文本并走加载数据流程
-                                let text = weak_text
-                                    .upgrade()
-                                    .map(|t| t.read(cx).value().to_string())
-                                    .unwrap_or_default();
-                                let _ = thiz.update_in(cx, |this, window, cx| {
-                                    this.load_data(None, Some(text), window, cx);
-                                });
-                                true
-                            }
-                        }),
-                )
         });
     }
 

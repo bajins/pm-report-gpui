@@ -263,7 +263,9 @@ impl<T: 'static> TableDelegate for GenericDelegate<T> {
     fn column(&self, col_ix: usize, _: &App) -> Column {
         let col = &self.cols[col_ix];
         Column::new(col.name, col.name)
-            .width(px(col.width))
+            // Java 宽度值是纯文字宽；gpui-kit 表头右侧还渲染排序图标（~14px）+
+            // 本实现再加筛选按钮（~26px），不补偿则文字与图标互相遮蔽
+            .width(px(col.width + 40.))
             // 点击表头排序（gpui-kit 自带排序图标），所有列可排
             .sortable()
     }
@@ -291,10 +293,12 @@ impl<T: 'static> TableDelegate for GenericDelegate<T> {
         _cx: &mut Context<gpui_kit::component::table::TableState<Self>>,
     ) -> impl IntoElement {
         let name = self.cols[col_ix].name;
-        // 表头文案 + 筛选图标（Popover 内为该列所有出现过的值的勾选列表）
+        // 表头文案 + 筛选图标（Popover 内为该列所有出现过的值的勾选列表）。
+        // 文案 truncate：极窄列（拖小后）文字溢出会遮住筛选按钮
         h_flex()
             .gap_1()
-            .child(div().child(name))
+            .min_w_0()
+            .child(div().min_w_0().truncate().child(name))
             .child(self.render_filter_popover(col_ix, _cx))
     }
 
