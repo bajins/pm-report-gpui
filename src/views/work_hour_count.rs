@@ -27,11 +27,13 @@ use gpui_kit::{
     SharedString, Styled as _, Window, div, px,
 };
 
+use crate::log_info;
 use crate::model::ProjectDevData;
 use crate::model::columns;
 use crate::service::main_service::{build_query_sql, codes_in_clause};
 use crate::utils::db::{DbConfig, connect, query_arrange_users, query_rows};
 use crate::utils::export::{rows_to_csv, rows_to_tsv};
+use crate::utils::log::elapsed_text;
 use crate::utils::table_fill::fill_table;
 use crate::utils::table_helper::{GenericDelegate, TableState, apply_sort, refresh_visible};
 use crate::views::button_colors::{JavaButtonColor, colored_button};
@@ -328,6 +330,7 @@ impl WorkHourCount {
         let this = cx.weak_entity();
         cx.spawn(async move |_, cx| {
             // tokio 独立 Runtime：连接 + 查询排产人
+            let started = std::time::Instant::now();
             let result = match tokio::runtime::Runtime::new() {
                 Ok(rt) => rt.block_on(async {
                     match connect(&cfg).await {
@@ -341,11 +344,17 @@ impl WorkHourCount {
                 this.loading_users = false;
                 match result {
                     Ok(users) => {
+                        log_info!(
+                            "排产人加载完成：{} 人，耗时 {}",
+                            users.len(),
+                            elapsed_text(started.elapsed())
+                        );
                         // 展示串：`code-name`（对照 Java user_code + "-" + user_name）
                         this.arrange_users =
                             users.into_iter().map(|(c, n)| format!("{c}-{n}")).collect();
                     }
                     Err(msg) => {
+                        log_info!("排产人加载失败：{msg}");
                         // 失败：空列表 + Toast（不阻塞窗口，不弹模态框）
                         this.arrange_users.clear();
                         window.push_notification(
@@ -404,6 +413,7 @@ impl WorkHourCount {
 
         let this = cx.weak_entity();
         cx.spawn(async move |_, cx| {
+            let started = std::time::Instant::now();
             let result = match tokio::runtime::Runtime::new() {
                 Ok(rt) => rt.block_on(async {
                     match connect(&cfg).await {
@@ -417,6 +427,11 @@ impl WorkHourCount {
                 this.running = false;
                 match result {
                     Ok(rows) => {
+                        log_info!(
+                            "工时统计查询完成：{} 行，耗时 {}",
+                            rows.len(),
+                            elapsed_text(started.elapsed())
+                        );
                         this.status_text = format!("查询完成，共 {} 条数据", rows.len());
                         this.has_result = !rows.is_empty();
                         // 填表并保持默认开发工时降序
@@ -433,6 +448,7 @@ impl WorkHourCount {
                     }
                     Err(msg) => {
                         // 失败：禁用复制/导出 + Toast（对照 Java 状态机）
+                        log_info!("工时统计查询失败：{msg}");
                         this.status_text = "查询失败".into();
                         this.has_result = false;
                         window.push_notification(
@@ -456,6 +472,7 @@ impl WorkHourCount {
         let rows = visible_rows_string(self, cx);
         let tsv = rows_to_tsv(&headers, &rows);
         cx.write_to_clipboard(ClipboardItem::new_string(tsv));
+        log_info!("工时统计复制完成：{} 行", rows.len());
         window.push_notification(Notification::success("已复制到剪贴板"), cx);
     }
 
@@ -473,6 +490,8 @@ impl WorkHourCount {
                 return;
             }
         };
+        // 行数先取出：rows 随 bytes 移进异步闭包，导出完成日志需要行数
+        let row_count = rows.len();
         // rfd 保存对话框在后台线程，路径回传后写文件
         let (tx, rx) = mpsc::channel::<Option<String>>();
         std::thread::spawn(move || {
@@ -498,12 +517,14 @@ impl WorkHourCount {
                 if let Some(path) = picked {
                     match std::fs::write(&path, &bytes) {
                         Ok(()) => {
+                            log_info!("工时统计导出完成：{path}（{row_count} 行）");
                             window.push_notification(
                                 Notification::success(format!("已导出到 {path}")),
                                 cx,
                             );
                         }
                         Err(e) => {
+                            log_info!("工时统计导出失败（写入文件）：{e}");
                             window.push_notification(
                                 Notification::error(format!("写入文件失败: {e}")).title("导出失败"),
                                 cx,

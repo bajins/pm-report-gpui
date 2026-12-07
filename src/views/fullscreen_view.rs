@@ -22,6 +22,7 @@ use gpui_kit::{
     SharedString, Styled as _, Window, div, px,
 };
 
+use crate::log_info;
 use crate::model::ProjectDevAmountData;
 use crate::model::columns;
 use crate::utils::export::{rows_to_csv, rows_to_tsv};
@@ -128,8 +129,10 @@ impl FullscreenView {
             .iter()
             .map(|c| c.name)
             .collect();
-        let tsv = rows_to_tsv(&headers, &self.visible_rows(cx));
+        let rows = self.visible_rows(cx);
+        let tsv = rows_to_tsv(&headers, &rows);
         cx.write_to_clipboard(ClipboardItem::new_string(tsv));
+        log_info!("全屏查看复制完成：{} 行", rows.len());
         window.push_notification(Notification::success("已复制到剪贴板"), cx);
     }
 
@@ -139,13 +142,16 @@ impl FullscreenView {
             .iter()
             .map(|c| c.name)
             .collect();
-        let bytes = match rows_to_csv(&headers, &self.visible_rows(cx)) {
+        let rows = self.visible_rows(cx);
+        let bytes = match rows_to_csv(&headers, &rows) {
             Ok(b) => b,
             Err(msg) => {
                 window.push_notification(Notification::error(&msg), cx);
                 return;
             }
         };
+        // 行数先取出：rows 数据已被 CSV 序列化消耗，导出完成日志需要行数
+        let row_count = rows.len();
         // rfd 保存对话框在后台线程，路径回传后写文件（与主视图同模式）
         let (tx, rx) = mpsc::channel::<Option<String>>();
         std::thread::spawn(move || {
@@ -171,12 +177,14 @@ impl FullscreenView {
                 if let Some(path) = picked {
                     match std::fs::write(&path, &bytes) {
                         Ok(()) => {
+                            log_info!("全屏查看导出完成：{path}（{row_count} 行）");
                             window.push_notification(
                                 Notification::success(format!("已导出到 {path}")),
                                 cx,
                             );
                         }
                         Err(e) => {
+                            log_info!("全屏查看导出失败（写入文件）：{e}");
                             window.push_notification(
                                 Notification::error(format!("写入文件失败: {e}")).title("导出失败"),
                                 cx,

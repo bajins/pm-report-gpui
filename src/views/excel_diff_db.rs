@@ -24,6 +24,7 @@ use gpui_kit::{
     open_window, px, size,
 };
 
+use crate::log_info;
 use crate::model::columns;
 use crate::model::{ProjectDevAmountData, RawData};
 use crate::service::main_service::{build_query_sql, codes_in_clause};
@@ -32,6 +33,7 @@ use crate::utils::config::{load, save};
 use crate::utils::db::{DbConfig, connect, query_rows};
 use crate::utils::export::{rows_to_csv, rows_to_tsv};
 use crate::utils::import::{parse_excel, parse_paste};
+use crate::utils::log::elapsed_text;
 use crate::utils::num::calc_uj_amount;
 use crate::utils::table_fill::fill_table;
 use crate::utils::table_helper::{GenericDelegate, TableState, apply_sort, refresh_visible};
@@ -405,6 +407,7 @@ impl ExcelDiffDb {
             Ok(list) => {
                 self.source_status = SourceStatus::Loaded;
                 self.source_text = format!("已加载 {} 条数据", list.len());
+                log_info!("数据加载完成：来源 {}，{} 条", self.file_path, list.len());
                 self.cached_data = list;
                 // 清空主搜索框（对照 Java txtMainSearch.clear()）
                 self.search_input
@@ -413,6 +416,7 @@ impl ExcelDiffDb {
             Err(msg) => {
                 self.source_status = SourceStatus::Failed;
                 self.source_text = "加载失败".into();
+                log_info!("数据加载失败：{msg}");
                 _window.push_notification(Notification::error(&msg), cx);
             }
         }
@@ -456,14 +460,17 @@ impl ExcelDiffDb {
         cx.spawn(async move |_, cx| {
             // tokio 独立 Runtime 驱动连接（spec 既定异步模式）
             // Runtime 创建失败同样走统一错误提示路径
+            let started = std::time::Instant::now();
             let result = match tokio::runtime::Runtime::new() {
                 Ok(rt) => rt.block_on(async { connect(&cfg).await.map(|_| ()) }),
                 Err(e) => Err(format!("创建运行时失败: {e}")),
             };
+            let elapsed = elapsed_text(started.elapsed());
             let _ = this.update_in(cx, |this, window, cx| {
                 this.testing = false;
                 match result {
                     Ok(()) => {
+                        log_info!("数据库连接测试成功（{elapsed}）");
                         window.push_notification(Notification::success("数据库连接测试成功"), cx);
                         // 持久化配置（json 不含密码；密码单独入 keyring）。
                         // 连接成功不再翻按钮启用位：三查询按钮常开（用户确认的流程改造）
@@ -472,6 +479,7 @@ impl ExcelDiffDb {
                         });
                     }
                     Err(msg) => {
+                        log_info!("数据库连接测试失败（{elapsed}）：{msg}");
                         window.push_notification(
                             Notification::error(&msg).title("数据库连接测试失败"),
                             cx,
@@ -524,6 +532,7 @@ impl ExcelDiffDb {
         let this = cx.weak_entity();
         cx.spawn(async move |_, cx| {
             // tokio 独立 Runtime：连接 + 查询 + 金额计算全在后台线程
+            let started = std::time::Instant::now();
             let result = match tokio::runtime::Runtime::new() {
                 Ok(rt) => rt.block_on(async {
                     // 连接失败 → Err 字符串；查询同理（统一中文错误消息）
@@ -564,6 +573,11 @@ impl ExcelDiffDb {
                 this.running = false;
                 match result {
                     Ok((list, total)) => {
+                        log_info!(
+                            "比对查询完成：{} 行，耗时 {}",
+                            total,
+                            elapsed_text(started.elapsed())
+                        );
                         if total == 0 {
                             this.status_text = "查询到 0 条数据".into();
                         } else {
@@ -585,6 +599,7 @@ impl ExcelDiffDb {
                     }
                     Err(msg) => {
                         this.status_text = "运行出错".into();
+                        log_info!("比对查询失败：{msg}");
                         window.push_notification(Notification::error(&msg).title("运行失败"), cx);
                     }
                 }
@@ -646,6 +661,7 @@ impl ExcelDiffDb {
         };
         let tsv = rows_to_tsv(&headers, &rows);
         cx.write_to_clipboard(ClipboardItem::new_string(tsv));
+        log_info!("复制完成：{} 行", rows.len());
         window.push_notification(Notification::success("已复制到剪贴板"), cx);
     }
 
@@ -673,6 +689,8 @@ impl ExcelDiffDb {
                 return;
             }
         };
+        // 行数先取出：rows 随 bytes 移进异步闭包，导出完成日志需要行数
+        let row_count = rows.len();
         // rfd 保存对话框在后台线程，路径回传后写文件
         let (tx, rx) = mpsc::channel::<Option<String>>();
         std::thread::spawn(move || {
@@ -698,12 +716,14 @@ impl ExcelDiffDb {
                 if let Some(path) = picked {
                     match std::fs::write(&path, &bytes) {
                         Ok(()) => {
+                            log_info!("导出完成：{path}（{row_count} 行）");
                             window.push_notification(
                                 Notification::success(format!("已导出到 {path}")),
                                 cx,
                             );
                         }
                         Err(e) => {
+                            log_info!("导出失败（写入文件）：{e}");
                             window.push_notification(
                                 Notification::error(format!("写入文件失败: {e}")).title("导出失败"),
                                 cx,
