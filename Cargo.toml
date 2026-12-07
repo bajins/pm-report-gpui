@@ -18,6 +18,11 @@ serde_json = "1.0.154"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "macros"] }
 tokio-postgres = "0.7.18"
 
+# 仅用其 AttachConsole（GUI 子系统下从终端启动时恢复 stderr 日志可见）；
+# Win32_System_Console 为该 API 所需的最小特性
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_System_Console"] }
+
 [dev-dependencies]
 rust_xlsxwriter = "0.79"
 

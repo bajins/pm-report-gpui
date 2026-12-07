@@ -5386,6 +5386,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-postgres",
+ "windows 0.62.2",
 ]
 
 [[package]]
