@@ -11,6 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::table::{DataTable, TableState as KitTableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -21,6 +22,7 @@ use gpui_kit::{
 use crate::model::UserAmountData;
 use crate::model::columns;
 use crate::utils::export::{rows_to_csv, rows_to_tsv};
+use crate::utils::table_fill::fill_table;
 use crate::utils::table_helper::{GenericDelegate, TableState, refresh_visible};
 
 /// 个人结案金额视图：聚合结果 + 二次过滤 + 复制/导出。
@@ -55,6 +57,7 @@ impl UtAmountView {
     ///
     /// - `rows`：主视图 `aggregate` 的聚合结果（已按金额降序）
     pub fn new(rows: Vec<UserAmountData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // with_rows 构造即重建可见索引（只装 rows 表格恒为空表）
         let data = cx.new(|_| {
             TableState::with_rows(rows, columns::user_amount_columns(), user_amount_field)
         });
@@ -62,6 +65,10 @@ impl UtAmountView {
             cols: columns::user_amount_columns(),
             state: data.clone(),
             sort: None,
+            width_overrides: None,
+            filled_for: None,
+            header_min_widths: Vec::new(),
+            stretched_for_measured: None,
             field_getter: user_amount_field,
         };
         let table = cx.new(|cx| KitTableState::new(delegate, window, cx));
@@ -85,16 +92,6 @@ impl UtAmountView {
             data,
             table,
             search,
-        }
-    }
-
-    /// 状态栏文案（M6 双语义）：有过滤词时「过滤后 N 条」，否则「共 N 条」。
-    fn status_line(&self, cx: &Context<Self>) -> String {
-        let state = self.data.read(cx);
-        if !state.search.trim().is_empty() || !state.col_filters.is_empty() {
-            format!("过滤后 {} 条", state.visible.len())
-        } else {
-            format!("共 {} 条", state.visible.len())
         }
     }
 
@@ -198,25 +195,21 @@ impl Render for UtAmountView {
                             .w(px(200.))
                             .child(Input::new(&self.search).small().cleanable(true)),
                     )
+                    // 操作组推到右端：垫片 + 分割
+                    .child(div().flex_1())
+                    .child(Separator::vertical().h(px(20.)))
                     .child(
-                        Button::new("btn-copy")
-                            .label("复制结果")
-                            .secondary()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.copy_result(window, cx)),
-                            ),
+                        Button::new("btn-copy").label("复制").secondary().on_click(
+                            cx.listener(|this, _, window, cx| this.copy_result(window, cx)),
+                        ),
                     )
                     .child(
                         Button::new("btn-export")
-                            .label("导出列表")
+                            .label("导出")
                             .secondary()
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.export_result(window, cx)),
                             ),
-                    )
-                    .child(
-                        Label::new(SharedString::from(self.status_line(cx)))
-                            .text_color(cx.theme().muted_foreground),
                     ),
             )
             .child(
@@ -224,7 +217,24 @@ impl Render for UtAmountView {
                     .flex_1()
                     .min_h_0()
                     .p_2()
-                    .child(DataTable::new(&self.table)),
+                    .child(fill_table(&self.table, DataTable::new(&self.table))),
+            )
+            // 底部状态栏：左状态 / 右条数（对照 Java lblParamsStatus + lblParamsCount）
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(Label::new("就绪").text_color(cx.theme().muted_foreground))
+                    .child(div().flex_1())
+                    .child(
+                        Label::new(SharedString::from(format!(
+                            "{} 条",
+                            self.data.read(cx).visible.len()
+                        )))
+                        .text_color(cx.theme().muted_foreground),
+                    ),
             )
     }
 }

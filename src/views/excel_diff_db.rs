@@ -16,11 +16,11 @@ use gpui_kit::component::input::{Textarea, TextareaState as KitTextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::separator::Separator;
-use gpui_kit::component::table::TableState as KitTableState;
+use gpui_kit::component::table::{DataTable, TableState as KitTableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, Bounds, ClipboardItem, Context, Entity, IntoElement, ParentElement as _,
-    Pixels, Point, Render, SharedString, Styled as _, Window, WindowBounds, WindowOptions, div,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, IntoElement, ParentElement as _,
+    Pixels, Render, SharedString, Styled as _, Window, WindowBounds, WindowOptions, div,
     open_window, px, size,
 };
 
@@ -33,7 +33,9 @@ use crate::utils::db::{DbConfig, connect, query_rows};
 use crate::utils::export::{rows_to_csv, rows_to_tsv};
 use crate::utils::import::{parse_excel, parse_paste};
 use crate::utils::num::calc_uj_amount;
+use crate::utils::table_fill::fill_table;
 use crate::utils::table_helper::{GenericDelegate, TableState, apply_sort, refresh_visible};
+use crate::views::button_colors::{JavaButtonColor, colored_button};
 
 /// 数据来源状态标签的语义色（对照 Java lblSourceStatus 红/橙/绿）
 #[derive(Clone, Copy, PartialEq)]
@@ -52,6 +54,8 @@ enum SourceStatus {
 pub struct ExcelDiffDb {
     /// 数据来源文件名显示（对照 filePathField，粘贴时显示「粘贴的数据」）
     file_path: String,
+    /// 文件路径输入框（对照 Java filePathField：只读展示，弹性占满行内剩余宽度）
+    file_path_input: Entity<InputState>,
     /// 粘贴弹窗文本框状态（视图持久持有，保证 Dialog 重绘时实体存活）
     paste_input: Option<Entity<KitTextareaState>>,
     /// 暂存导入的原始数据（不直接显示在主界面）
@@ -83,9 +87,7 @@ pub struct ExcelDiffDb {
     /// 底部状态栏文案（对照 statusLabel）
     status_text: String,
 
-    /// 是否连接测试成功（决定「工时统计」按钮可用，对照 btnWorkHourCount 状态机）
-    conn_ok: bool,
-    /// 保存待打开的第二窗口句柄后需要的数据（此处仅记录按钮可用性）
+    /// 「个人项目金额」运行成功标记（决定复制/导出/全屏可用）
     result_ready: bool,
 }
 
@@ -93,15 +95,19 @@ pub struct ExcelDiffDb {
 /// 公开给全屏窗口复用（M5：消除魔数 17）。
 pub(crate) const DEV_HOURS_COL: usize = 17;
 
-/// 相对父窗口居中的子窗口原点（M3）。
+/// 列表子窗口的默认尺寸与位置：与主窗口同一规则（屏幕可视区宽高各 80%，
+/// 相对可视区居中），不随主窗口当前大小变化。
 ///
-/// - `parent`：父窗口 bounds（全局坐标，可能跨显示器）
-/// - `w`/`h`：子窗口宽高
-fn centered_origin(parent: Bounds<Pixels>, w: Pixels, h: Pixels) -> Point<Pixels> {
-    Point {
-        x: parent.origin.x + (parent.size.width - w) / 2.,
-        y: parent.origin.y + (parent.size.height - h) / 2.,
-    }
+/// - `cx`：应用上下文（读取主显示器可视区域）
+fn default_window_bounds(cx: &App) -> Bounds<Pixels> {
+    let visible = cx
+        .primary_display()
+        .map(|d| d.visible_bounds())
+        .unwrap_or_default();
+    Bounds::centered_at(
+        visible.center(),
+        size(visible.size.width * 0.8, visible.size.height * 0.8),
+    )
 }
 
 impl ExcelDiffDb {
@@ -141,6 +147,10 @@ impl ExcelDiffDb {
             cols: columns::project_dev_amount_columns(),
             state: table_data.clone(),
             sort: Some((DEV_HOURS_COL, true)),
+            width_overrides: None,
+            filled_for: None,
+            header_min_widths: Vec::new(),
+            stretched_for_measured: None,
             field_getter: project_dev_amount_field,
         };
         let table = cx.new(|cx| KitTableState::new(delegate, window, cx));
@@ -149,9 +159,13 @@ impl ExcelDiffDb {
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词过滤..."));
 
+        // 文件路径输入框（对照 Java filePathField：只读展示 + 弹性占满行内剩余宽度）
+        let file_path_input = cx.new(|cx| InputState::new(window, cx).placeholder("未选择文件"));
+
         // 直接以字面量作为构造函数返回值（避免 let this 中转）
         Self {
             file_path: "未选择文件".into(),
+            file_path_input,
             paste_input: None,
             cached_data: vec![],
             source_status: SourceStatus::Empty,
@@ -167,7 +181,6 @@ impl ExcelDiffDb {
             table,
             search_input,
             status_text: "就绪".into(),
-            conn_ok: false,
             result_ready: false,
         }
     }
@@ -209,22 +222,15 @@ impl ExcelDiffDb {
         }
     }
 
-    // ===== 按钮状态机（对照 Java loadDataToMemory / handleTestConn / handleRun）=====
+    // ===== 按钮状态机（对照 Java loadDataToMemory / handleRun）=====
 
-    /// 数据加载后：预览/运行可用；复制/导出/结案/全屏需有结果才可用。
+    /// 数据加载后预览可用；复制/导出/全屏需有结果才可用。
+    ///
+    /// 工时统计/个人项目金额/个人结案金额不再门控（点击时运行守卫 + Toast）。
     fn btn_enabled(&self, cx: &Context<Self>) -> Buttons {
         let has_data = !self.cached_data.is_empty();
         let has_result = !self.table_data.read(cx).visible.is_empty() || self.result_ready;
-        Buttons {
-            preview: has_data,
-            run: has_data,
-            copy: has_result,
-            export: has_result,
-            ut_amount: has_result,
-            fullscreen: has_result,
-            // Java handleRun 成功后显式启用工时统计：连接成功或已有结果均可
-            work_hour: self.conn_ok || self.result_ready,
-        }
+        button_states(has_data, has_result)
     }
 
     // ===== 事件处理 =====
@@ -259,11 +265,18 @@ impl ExcelDiffDb {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.clone());
+                    this.sync_file_path_input(window, cx);
                     this.load_data(Some(path), None, window, cx);
                 }
             });
         })
         .detach();
+    }
+
+    /// 把 `file_path` 同步进路径输入框（单一写入口，防止显示与状态脱节）。
+    fn sync_file_path_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_path_input
+            .update(cx, |s, cx| s.set_value(self.file_path.clone(), window, cx));
     }
 
     /// 粘贴数据 Dialog（对照 Java handlePasteData：TextArea + OK/取消）。
@@ -382,6 +395,7 @@ impl ExcelDiffDb {
             // 空文本已在方法顶部拦截，此处必有非空内容
             // 对照 Java：粘贴来源的路径展示「粘贴的数据」
             self.file_path = "粘贴的数据".into();
+            self.sync_file_path_input(_window, cx);
             Ok(parse_paste(&text))
         } else {
             Ok(vec![])
@@ -405,27 +419,18 @@ impl ExcelDiffDb {
         cx.notify();
     }
 
-    /// 预览数据子窗口（对照 Java handlePreviewData：80% 尺寸 + 过滤搜索）。
-    fn preview_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 预览数据子窗口（默认尺寸与主窗口一致 + 过滤搜索）。
+    fn preview_data(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.cached_data.is_empty() {
             return;
         }
         let rows = self.cached_data.clone();
-        let parent = window.bounds();
-        let target_w = parent.size.width * 0.8;
-        let target_h = parent.size.height * 0.8;
 
         let _ = open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: centered_origin(parent, target_w, target_h),
-                    size: size(target_w, target_h),
-                })),
+                window_bounds: Some(WindowBounds::Windowed(default_window_bounds(cx))),
                 titlebar: Some(gpui_kit::TitlebarOptions {
-                    title: Some(SharedString::from(format!(
-                        "数据预览 (共 {} 条)",
-                        rows.len()
-                    ))),
+                    title: Some(SharedString::from("数据预览")),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -459,9 +464,9 @@ impl ExcelDiffDb {
                 this.testing = false;
                 match result {
                     Ok(()) => {
-                        this.conn_ok = true;
                         window.push_notification(Notification::success("数据库连接测试成功"), cx);
-                        // 持久化配置（json 不含密码；密码单独入 keyring）
+                        // 持久化配置（json 不含密码；密码单独入 keyring）。
+                        // 连接成功不再翻按钮启用位：三查询按钮常开（用户确认的流程改造）
                         save(&crate::utils::config::AppConfig {
                             db: this.read_db_config(cx),
                         });
@@ -591,22 +596,14 @@ impl ExcelDiffDb {
 
     /// 打开工时统计窗口（对照 Java btnWorkHourCount → loadSceneMaxWindow）。
     ///
-    /// 仅在测试连接成功后可用；数据库配置随窗口传入，本窗口内不再重复输入。
+    /// 常开（用户确认的流程改造）：数据库配置随窗口传入，连接失败由窗口内
+    /// Toast 反馈（排产人加载失败不阻塞），不再前置要求测试连接成功。
     fn open_work_hour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.conn_ok {
-            return;
-        }
         let cfg = self.read_db_config(cx);
-        let parent = window.bounds();
-        let target_w = parent.size.width * 0.8;
-        let target_h = parent.size.height * 0.8;
         // 打开失败不再吞错（挂账修复）：Toast 反馈错误
         if let Err(e) = open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: centered_origin(parent, target_w, target_h),
-                    size: size(target_w, target_h),
-                })),
+                window_bounds: Some(WindowBounds::Windowed(default_window_bounds(cx))),
                 titlebar: Some(gpui_kit::TitlebarOptions {
                     title: Some(SharedString::from("工时统计")),
                     ..Default::default()
@@ -735,11 +732,8 @@ impl ExcelDiffDb {
                     size: size(px(1200.), px(800.)),
                 })),
                 titlebar: Some(gpui_kit::TitlebarOptions {
-                    // 标题带条数（M2，对照 Java 全屏窗口标题）
-                    title: Some(SharedString::from(format!(
-                        "全屏数据查看 (共 {} 条)",
-                        self.table_data.read(cx).rows.len()
-                    ))),
+                    // 标题不带条数：条数统一在底部状态栏右侧显示
+                    title: Some(SharedString::from("全屏数据查看")),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -763,20 +757,11 @@ impl ExcelDiffDb {
             window.push_notification(Notification::info("没有找到符合条件的数据"), cx);
             return;
         }
-        let parent = window.bounds();
-        let target_w = parent.size.width * 0.8;
-        let target_h = parent.size.height * 0.8;
         let _ = open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: centered_origin(parent, target_w, target_h),
-                    size: size(target_w, target_h),
-                })),
+                window_bounds: Some(WindowBounds::Windowed(default_window_bounds(cx))),
                 titlebar: Some(gpui_kit::TitlebarOptions {
-                    title: Some(SharedString::from(format!(
-                        "结案项目列表 (共 {} 条)",
-                        finished.len()
-                    ))),
+                    title: Some(SharedString::from("结案项目列表")),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -824,14 +809,28 @@ fn project_dev_field(row: &crate::model::ProjectDevData, col_ix: usize) -> &str 
 }
 
 /// 按钮启用状态集合（对照 Java 各 handle 方法里的 setDisable 转移）。
+///
+/// 工时统计/个人项目金额/个人结案金额始终可点（运行时守卫 + Toast 反馈），
+/// 复制/导出/全屏需等待「个人项目金额」执行成功后启用。
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct Buttons {
     preview: bool,
-    run: bool,
     copy: bool,
     export: bool,
-    ut_amount: bool,
     fullscreen: bool,
-    work_hour: bool,
+}
+
+/// 按钮状态机纯函数：输入数据/结果就绪语义，输出各按钮启用位。
+///
+/// - `has_data`：已加载数据（选 Excel 或粘贴解析成功）
+/// - `has_result`：「个人项目金额」执行成功（主表已填充或标记就绪）
+fn button_states(has_data: bool, has_result: bool) -> Buttons {
+    Buttons {
+        preview: has_data,
+        copy: has_result,
+        export: has_result,
+        fullscreen: has_result,
+    }
 }
 
 impl Render for ExcelDiffDb {
@@ -863,14 +862,19 @@ impl Render for ExcelDiffDb {
                             .child(db_field("用户:", &self.user_input, px(150.)))
                             .child(db_field("密码:", &self.password_input, px(150.)))
                             // 测试连接紧随密码框右侧（用户指定）
+                            // 粉红实心底（对照 Java #ec96a2 + 加粗）
                             .child(
-                                Button::new("btn-test-conn")
-                                    .label("测试连接")
-                                    .secondary()
-                                    .loading(self.testing)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.test_conn(window, cx)
-                                    })),
+                                colored_button(
+                                    "btn-test-conn",
+                                    JavaButtonColor::TestPink,
+                                    true,
+                                    cx,
+                                )
+                                .label("测试")
+                                .loading(self.testing)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.test_conn(window, cx)),
+                                ),
                             )
                             // 垫片：主题按钮推到行尾
                             .child(div().flex_1())
@@ -910,9 +914,11 @@ impl Render for ExcelDiffDb {
                         h_flex()
                             .gap_2()
                             .items_center()
+                            // 路径输入框（对照 Java filePathField：只读，定宽约半行）
                             .child(
-                                Label::new(SharedString::from(self.file_path.clone()))
-                                    .text_color(cx.theme().muted_foreground),
+                                div().w(px(380.)).child(
+                                    Input::new(&self.file_path_input).small().readonly(true),
+                                ),
                             )
                             .child(
                                 Button::new("btn-select-file")
@@ -923,9 +929,9 @@ impl Render for ExcelDiffDb {
                                     })),
                             )
                             .child(
-                                Button::new("btn-paste")
+                                // 蓝色实心底（对照 Java 粘贴数据 #2196F3）
+                                colored_button("btn-paste", JavaButtonColor::PasteBlue, false, cx)
                                     .label("粘贴数据")
-                                    .primary()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.paste_data(window, cx)
                                     })),
@@ -945,7 +951,7 @@ impl Render for ExcelDiffDb {
                             ),
                     )
                     // 第三行：搜索（左）+ 操作组（右，竖线分割显示）：
-                    // [工时统计] [个人项目金额] [个人结案金额] | [复制结果] | [导出列表] | [全屏查看]
+                    // [工时统计] [个人项目金额] [个人结案金额] | [复制 导出 全屏]
                     .child(
                         h_flex()
                             .gap_2()
@@ -960,77 +966,87 @@ impl Render for ExcelDiffDb {
                             // 垫片：把操作组推到右端
                             .child(div().flex_1())
                             // ---- 查询组：工时统计 / 个人项目金额 / 个人结案金额 ----
+                            // 三按钮常开（用户确认的流程改造）：点击时守卫校验 + Toast 反馈，
+                            // 不再依赖测试连接的异步完成状态
                             .child(
-                                Button::new("btn-work-hour")
-                                    .label("工时统计")
-                                    .secondary()
-                                    .disabled(!btn.work_hour)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_work_hour(window, cx)
-                                    })),
+                                // 黄绿实心底（对照 Java 工时统计 #83f321 + 加粗）
+                                colored_button(
+                                    "btn-work-hour",
+                                    JavaButtonColor::WorkHourGreen,
+                                    true,
+                                    cx,
+                                )
+                                .label("工时统计")
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.open_work_hour(window, cx),
+                                )),
                             )
                             .child(
-                                Button::new("btn-run")
+                                // 绿色实心底（对照 Java 个人项目金额 #4CAF50 + 加粗）
+                                colored_button("btn-run", JavaButtonColor::AmountGreen, true, cx)
                                     .label("个人项目金额")
-                                    .primary()
                                     .loading(self.running)
-                                    .disabled(!btn.run)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.run(window, cx)),
                                     ),
                             )
                             .child(
-                                Button::new("btn-ut-amount")
-                                    .label("个人结案金额")
-                                    .primary()
-                                    .disabled(!btn.ut_amount)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.ut_amount(window, cx)
-                                    })),
+                                // 蓝色实心底（对照 Java 个人结案金额 #2196F3）
+                                colored_button(
+                                    "btn-ut-amount",
+                                    JavaButtonColor::PasteBlue,
+                                    false,
+                                    cx,
+                                )
+                                .label("个人结案金额")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.ut_amount(window, cx)),
+                                ),
                             )
-                            // 分割线：查询组 | 复制结果
+                            // 分割线：查询组 | 结果操作组（复制/导出/全屏）
                             .child(Separator::vertical().h(px(20.)))
                             .child(
                                 Button::new("btn-copy")
-                                    .label("复制结果")
+                                    .label("复制")
                                     .secondary()
                                     .disabled(!btn.copy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.copy_result(window, cx)
                                     })),
                             )
-                            // 分割线：复制结果 | 导出列表
-                            .child(Separator::vertical().h(px(20.)))
                             .child(
                                 Button::new("btn-export")
-                                    .label("导出列表")
+                                    .label("导出")
                                     .secondary()
                                     .disabled(!btn.export)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.export_result(window, cx)
                                     })),
                             )
-                            // 分割线：导出列表 | 全屏查看
-                            .child(Separator::vertical().h(px(20.)))
                             .child(
-                                Button::new("btn-fullscreen")
-                                    .label("全屏查看")
-                                    .secondary()
-                                    .disabled(!btn.fullscreen)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_fullscreen(window, cx)
-                                    })),
+                                // 灰色实心底（对照 Java 全屏 #aea7a7 + 加粗）
+                                colored_button(
+                                    "btn-fullscreen",
+                                    JavaButtonColor::FullscreenGray,
+                                    true,
+                                    cx,
+                                )
+                                .label("全屏")
+                                .disabled(!btn.fullscreen)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.open_fullscreen(window, cx),
+                                )),
                             ),
                     ),
             )
-            // ===== 中部：主表格 =====
+            // ===== 中部：主表格（列宽铺满窗口）=====
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(gpui_kit::component::table::DataTable::new(&self.table)),
+                    .child(fill_table(&self.table, DataTable::new(&self.table))),
             )
-            // ===== 底部：整行状态栏 =====
+            // ===== 底部：整行状态栏（左状态 / 右条数，对照 Java statusLabel + lblRowCount）=====
             .child(
                 h_flex()
                     .px_3()
@@ -1038,10 +1054,19 @@ impl Render for ExcelDiffDb {
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .child(
-                        // 状态栏：有过滤词时显示「过滤后 N 条」（对照 Java filteredData 监听），
-                        // 否则显示最近一次运行状态
+                        // 左：状态文案（运行/查询状态流转，不含条数）
                         Label::new(SharedString::from(self.status_line(cx)))
                             .text_color(cx.theme().muted_foreground),
+                    )
+                    // 垫片：条数推到右端
+                    .child(div().flex_1())
+                    .child(
+                        // 右：可见条数（过滤后实时刷新，对照 Java lblRowCount）
+                        Label::new(SharedString::from(format!(
+                            "{} 条",
+                            self.table_data.read(cx).visible.len()
+                        )))
+                        .text_color(cx.theme().muted_foreground),
                     ),
             )
             .into_element()
@@ -1055,4 +1080,47 @@ fn db_field(label: &'static str, input: &Entity<InputState>, width: Pixels) -> i
         .items_center()
         .child(Label::new(label))
         .child(div().w(width).child(Input::new(input).small()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 全空初始态：只有预览随数据解锁，其余全禁用。
+    /// 工时统计/个人项目金额/个人结案金额已无启用位（常开，由点击守卫反馈）。
+    #[test]
+    fn should_disable_all_but_preview_when_no_data_and_no_result() {
+        let b = button_states(false, false);
+        assert_eq!(
+            b,
+            Buttons {
+                preview: false,
+                copy: false,
+                export: false,
+                fullscreen: false
+            }
+        );
+    }
+
+    /// 仅加载数据（未运行）：预览亮，复制/导出/全屏仍禁用——
+    /// 证明「复制结果等需等待个人项目金额执行完」。
+    #[test]
+    fn should_enable_only_preview_when_data_loaded_without_result() {
+        let b = button_states(true, false);
+        assert!(b.preview);
+        assert!(!b.copy);
+        assert!(!b.export);
+        assert!(!b.fullscreen);
+    }
+
+    /// 个人项目金额执行成功后：复制/导出/全屏全亮。
+    #[test]
+    fn should_enable_copy_export_fullscreen_when_run_finished() {
+        let b = button_states(false, true);
+        assert!(b.copy);
+        assert!(b.export);
+        assert!(b.fullscreen);
+        // 数据被清掉但结果仍在（run 后清源）：预览随数据关闭
+        assert!(!b.preview);
+    }
 }

@@ -1,12 +1,13 @@
 [package]
-name = "tools-gpui"
+name = "pm-report-gpui"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 calamine = "0.38.0"
 encoding_rs = "0.8.44"
-gpui-kit = "0.11"
+gpui-kit = "0.12"
+jiff = "1.0"
 keyring = "4.2.0"
 rfd = "0.18.0"
 rust_decimal = { version = "1.43.0", features = ["db-tokio-postgres"] }

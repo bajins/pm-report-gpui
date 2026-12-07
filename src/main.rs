@@ -1,7 +1,7 @@
-//! tools-gpui 主入口：打开主窗口渲染 Excel 比对主视图。
+//! pm-report-gpui 主入口：打开主窗口渲染 Excel 比对主视图。
 //!
-//! 窗口创建与 `with_assets` 用法沿用 Task 1 Spike 验证结论（见
-//! `docs/superpowers/plans/spike-notes.md`）。
+//! 窗口创建与 `with_assets` 用法：`gpui_kit::application()` 内嵌图标资源，
+//! 保证组件库的 loading spinner 等图标可正常渲染。
 
 mod model;
 mod service;
@@ -19,6 +19,9 @@ fn main() {
         .with_assets(Assets) // 内嵌 Lucide 图标（组件 loading spinner 等依赖）
         .run(|cx| {
             gpui_kit::init(cx);
+            // 将 UI 全部汉化（日历星期/月份、Input 右键菜单等组件文案），
+            // 符合本项目中文化定位，避免跟随系统语言导致混合语言 UI
+            gpui_kit::component::set_locale("zh-CN");
             // 主窗口尺寸（用户指定）：可视区域（排除任务栏）宽高各 80%
             let visible = cx
                 .primary_display()
@@ -32,7 +35,7 @@ fn main() {
                         None, win_size, cx,
                     ))),
                     titlebar: Some(gpui_kit::TitlebarOptions {
-                        title: Some(SharedString::from("Excel比对数据库工具")),
+                        title: Some(SharedString::from("项目管理报表工具")),
                         ..Default::default()
                     }),
                     ..Default::default()

@@ -1,13 +1,13 @@
-//! 应用配置持久化：`%APPDATA%/tools-gpui/config.json` + keyring 密码托管。
+//! 应用配置持久化：`%APPDATA%/pm-report-gpui/config.json` + keyring 密码托管。
 //!
 //! 设计对照 Java 版界面回填体验：
 //! - json 文件只存 ip/port/db_name/user（**严禁**含密码，明文落盘属安全红线）。
-//! - 密码单独走系统凭据库（keyring crate，service `tools-gpui`、user `db-password`）；
+//! - 密码单独走系统凭据库（keyring crate，service `pm-report-gpui`、user `db-password`）；
 //!   keyring 不可用（无凭据管理器/被拒）时静默降级为内存态：load 得空密码、save 不落盘。
 //! - 文件不存在或 json 损坏 → 返回 `Default`（首次启动体验）。
 //!
 //! `load_from`/`save_to` 以目录为参数，是 `load`/`save` 的可测试内核（临时目录 round-trip，
-//! 不污染真实 AppData）；`load`/`save` 固定指向 `%APPDATA%/tools-gpui`。
+//! 不污染真实 AppData）；`load`/`save` 固定指向 `%APPDATA%/pm-report-gpui`。
 
 use std::path::{Path, PathBuf};
 
@@ -71,7 +71,7 @@ impl<'de> Deserialize<'de> for AppConfig {
 
 /// keyring 服务名与账号名（Windows 凭据管理器 / macOS 钥匙串条目标识）
 #[cfg_attr(test, allow(dead_code))]
-const KEYRING_SERVICE: &str = "tools-gpui";
+const KEYRING_SERVICE: &str = "pm-report-gpui";
 #[cfg_attr(test, allow(dead_code))]
 const KEYRING_USER: &str = "db-password";
 
@@ -104,14 +104,14 @@ fn write_password(#[cfg_attr(test, allow(unused_variables))] password: &str) {
     }
 }
 
-/// 计算配置文件路径：`<dir>/tools-gpui/config.json`。
+/// 计算配置文件路径：`<dir>/pm-report-gpui/config.json`。
 ///
 /// - `dir`：配置根目录（正式环境为 `%APPDATA%`）
 fn config_path(dir: &Path) -> PathBuf {
-    dir.join("tools-gpui").join("config.json")
+    dir.join("pm-report-gpui").join("config.json")
 }
 
-/// 从默认位置 `%APPDATA%/tools-gpui/config.json` 加载配置。
+/// 从默认位置 `%APPDATA%/pm-report-gpui/config.json` 加载配置。
 ///
 /// 文件不存在/损坏 → `Default`；密码从 keyring 补齐（失败得空串）。
 pub fn load() -> AppConfig {
@@ -135,7 +135,7 @@ pub fn load_from(dir: &Path) -> AppConfig {
         .unwrap_or_default_with_password(read_password())
 }
 
-/// 将配置保存到默认位置 `%APPDATA%/tools-gpui/config.json`。
+/// 将配置保存到默认位置 `%APPDATA%/pm-report-gpui/config.json`。
 ///
 /// json 只含非敏感字段；密码走 keyring（失败静默，仅内存态）。
 pub fn save(cfg: &AppConfig) {
@@ -203,7 +203,7 @@ mod tests {
     impl TempDir {
         fn new(name: &str) -> Self {
             // 测试目标目录位于 target/ 下，天然随 cargo clean 清理，不污染仓库
-            let dir = std::env::temp_dir().join(format!("tools-gpui-cfg-test-{name}"));
+            let dir = std::env::temp_dir().join(format!("pm-report-gpui-cfg-test-{name}"));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)

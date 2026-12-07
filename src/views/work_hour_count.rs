@@ -1,7 +1,8 @@
 //! 工时统计窗口（对照 Java `WorkHourCountController` + `work-hour-count.fxml`）。
 //!
-//! 布局：日期预设按钮组 + 起止日期文本输入 + 排产人 Popover 多选 + 运行/复制/导出
-//! + 主表格（`ProjectDevData` 19 列）+ 底部状态栏。
+//! 布局：Range 日期选择（日历点选起止，弹窗内嵌「本月/上月/今年/去年」预设）
+//! + 排产人 Popover 多选 + 运行/复制/导出 + 主表格（`ProjectDevData` 19 列）
+//! + 底部状态栏。
 //!
 //! 打开窗口即异步加载排产人（失败 → 空列表 + Toast，不阻塞）；排产人不选 →
 //! arrange_users 传空（SQL 保留默认 5 人）。
@@ -12,11 +13,13 @@ use std::sync::mpsc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::date_picker::{DatePicker, DatePickerState, DateRangePreset};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::separator::Separator;
 use gpui_kit::component::table::{DataTable, TableState as KitTableState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -29,7 +32,9 @@ use crate::model::columns;
 use crate::service::main_service::{build_query_sql, codes_in_clause};
 use crate::utils::db::{DbConfig, connect, query_arrange_users, query_rows};
 use crate::utils::export::{rows_to_csv, rows_to_tsv};
+use crate::utils::table_fill::fill_table;
 use crate::utils::table_helper::{GenericDelegate, TableState, apply_sort, refresh_visible};
+use crate::views::button_colors::{JavaButtonColor, colored_button};
 
 // ===== 日期预设纯函数（TDD 先行） =====
 
@@ -168,16 +173,43 @@ fn civil_from_days(z: i64) -> SimpleDate {
     SimpleDate { y, m, d }
 }
 
+// ===== SimpleDate ↔ jiff::civil::Date 互转（DatePicker 接入层）=====
+
+/// `SimpleDate` → jiff 日历日期（DatePicker `set_date` 入参类型）。
+///
+/// - `date`：内部简单日期（预设区间产出）；非法输入（日历不存在）返回 `None`
+fn to_jiff_date(date: Option<SimpleDate>) -> Option<jiff::civil::Date> {
+    // jiff::civil::Date::new 非法参数（如 2 月 30 日）返回 Err；
+    // 年份 i32→i16 需 try_into（年份恒在 0-9999 范围，转换失败即非法）
+    date.and_then(|SimpleDate { y, m, d }| {
+        jiff::civil::Date::new(y.try_into().ok()?, m as i8, d as i8).ok()
+    })
+}
+
+/// jiff 起止日历日期 → SQL 查询用 `YYYY-MM-DD` 串元组。
+///
+/// - `start`/`end`：DatePicker `date().start()/end()`；任一为 `None`
+///   （区间未选完整）返回两个空串，由调用方拦截
+fn jiff_range_to_sql_dates(
+    start: Option<jiff::civil::Date>,
+    end: Option<jiff::civil::Date>,
+) -> (String, String) {
+    // Display 输出即 YYYY-MM-DD，与 SQL 入参格式一致
+    match (start, end) {
+        (Some(s), Some(e)) => (s.to_string(), e.to_string()),
+        _ => (String::new(), String::new()),
+    }
+}
+
 /// 工时统计视图（对照 Java WorkHourCountController）。
 pub struct WorkHourCount {
     /// 数据库配置（由主视图测试连接成功后传入，本窗口不再重复输入）
     db_config: DbConfig,
-    /// 起始日期输入（YYYY-MM-DD）
-    start_input: Entity<InputState>,
-    /// 结束日期输入（YYYY-MM-DD）
-    end_input: Entity<InputState>,
-    /// 当前选中的日期预设（高亮态）
-    preset: Preset,
+    /// 起止日期区间选择（Range 日历；弹窗内嵌预设，选定即完整闭合）
+    date_picker: Entity<DatePickerState>,
+    /// 日历弹窗侧栏预设条目（本月/上月/今年/去年；presets 为渲染器属性，
+    /// 由此字段持有、render 时传入）
+    presets: Vec<DateRangePreset>,
     /// 排产人选项：`code-name` 展示串（对照 Java workerCombo 的 items）
     arrange_users: Vec<String>,
     /// 已勾选的排产人展示串集合（空集 → arrange_users 传空，SQL 保留默认 5 人）
@@ -199,21 +231,34 @@ pub struct WorkHourCount {
 }
 
 impl WorkHourCount {
-    /// 构建视图：默认「本月」预设、空表格，并异步加载排产人（失败不阻塞）。
+    /// 构建视图：Range 日期选择默认「本月」区间、空表格，并异步加载排产人（失败不阻塞）。
     ///
     /// - `db_config`：主视图已验证的数据库配置
     pub fn new(db_config: DbConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // 默认本月（对照 Java datePicker.setValue(thisMonth)）
         let (start, end) = preset_range(Preset::ThisMonth, today_utc());
-        let mk = |v: String, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("YYYY-MM-DD")
-                    .default_value(v)
+        let date_picker = cx.new(|cx| {
+            let mut state = DatePickerState::range(window, cx)
+                .date_format("%Y-%m-%d")
+                .first_day_of_week(jiff::civil::Weekday::Monday);
+            // 初始值 = 本月区间（set_date 完整设值并同步日历）
+            if let (Some(js), Some(je)) = (
+                to_jiff_date(parse_ymd(&start)),
+                to_jiff_date(parse_ymd(&end)),
+            ) {
+                state.set_date((js, je), window, cx);
+            }
+            state
+        });
+        // 预设条目：preset_range 产 (起,止)，转 jiff 完整区间（渲染时内嵌弹窗侧栏）
+        let presets: Vec<DateRangePreset> = PRESET_ITEMS
+            .iter()
+            .filter_map(|(preset, label)| {
+                let (s, e) = preset_range(*preset, today_utc());
+                let (js, je) = (to_jiff_date(parse_ymd(&s)), to_jiff_date(parse_ymd(&e)));
+                Some(DateRangePreset::range(*label, js?, je?))
             })
-        };
-        let start_input = mk(start, window, cx);
-        let end_input = mk(end, window, cx);
+            .collect();
 
         let table_data = cx.new(|_| TableState::<ProjectDevData>::default());
         // delegate 默认按开发工时降序（沿用主视图用户确认的改进项）
@@ -221,6 +266,10 @@ impl WorkHourCount {
             cols: columns::project_dev_columns(),
             state: table_data.clone(),
             sort: Some((DEV_HOURS_COL, true)),
+            width_overrides: None,
+            filled_for: None,
+            header_min_widths: Vec::new(),
+            stretched_for_measured: None,
             field_getter: project_dev_field,
         };
         let table = cx.new(|cx| KitTableState::new(delegate, window, cx));
@@ -229,9 +278,8 @@ impl WorkHourCount {
 
         let mut this = Self {
             db_config,
-            start_input,
-            end_input,
-            preset: Preset::ThisMonth,
+            date_picker,
+            presets,
             arrange_users: vec![],
             selected_users: BTreeSet::new(),
             loading_users: false,
@@ -312,28 +360,17 @@ impl WorkHourCount {
         .detach();
     }
 
-    /// 点击日期预设按钮：切预设并把区间写入起止输入框。
-    fn apply_preset(&mut self, preset: Preset, window: &mut Window, cx: &mut Context<Self>) {
-        let (start, end) = preset_range(preset, today_utc());
-        self.preset = preset;
-        self.start_input
-            .update(cx, |s, cx| s.set_value(start, window, cx));
-        self.end_input
-            .update(cx, |s, cx| s.set_value(end, window, cx));
-        cx.notify();
-    }
-
-    /// 读取起止日期输入并校验（任一非法 → None + Toast）。
+    /// 读取起止日期区间（从 Range 日历读值；未选完整 → None + Toast）。
     fn read_date_range(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(String, String)> {
-        let start = self.start_input.read(cx).value().to_string();
-        let end = self.end_input.read(cx).value().to_string();
-        if parse_ymd(&start).is_none() || parse_ymd(&end).is_none() {
+        let picker = self.date_picker.read(cx);
+        let (start, end) = jiff_range_to_sql_dates(picker.date().start(), picker.date().end());
+        if start.is_empty() || end.is_empty() {
             window.push_notification(
-                Notification::error("请输入合法的日期（格式 YYYY-MM-DD）").title("日期范围无效"),
+                Notification::error("请在日历中选择起止日期区间").title("日期范围无效"),
                 cx,
             );
             return None;
@@ -591,7 +628,7 @@ impl Render for WorkHourCount {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            // ===== 顶部：日期预设 + 起止输入 + 排产人 + 操作 =====
+            // ===== 顶部：日期区间 + 排产人 + 操作 =====
             .child(
                 v_flex()
                     .p_3()
@@ -600,34 +637,33 @@ impl Render for WorkHourCount {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            // 日期预设按钮组（默认本月，选中态高亮 primary）
-                            .child(preset_buttons(self.preset, cx).into_iter().next().unwrap())
-                            .children(preset_buttons(self.preset, cx).into_iter().skip(1))
-                            // 起止日期输入
-                            .child(Label::new("开始:"))
+                            // 起止日期区间：Range 日历点选（弹窗内嵌预设侧栏）
                             .child(
-                                div()
-                                    .w(px(120.))
-                                    .child(Input::new(&self.start_input).small()),
+                                div().w(px(220.)).child(
+                                    DatePicker::new(&self.date_picker)
+                                        .small()
+                                        .cleanable(true)
+                                        .presets(self.presets.clone())
+                                        .placeholder("选择起止日期区间"),
+                                ),
                             )
-                            .child(Label::new("结束:"))
-                            .child(div().w(px(120.)).child(Input::new(&self.end_input).small()))
                             // 排产人多选 Popover
                             .child(self.render_users_popover(cx))
-                            // 运行
+                            // 运行：绿色实心底（对照 Java 查询 #4CAF50 + 加粗）
                             .child(
-                                Button::new("btn-run")
+                                colored_button("btn-run", JavaButtonColor::AmountGreen, true, cx)
                                     .label("查询")
-                                    .primary()
                                     .loading(self.running)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.run(window, cx)),
                                     ),
                             )
-                            // 复制/导出（有结果才可用，对照 Java 状态机）
+                            // 垫片 + 分割：复制/导出推到右端
+                            .child(div().flex_1())
+                            .child(Separator::vertical().h(px(20.)))
                             .child(
                                 Button::new("btn-copy")
-                                    .label("复制结果")
+                                    .label("复制")
                                     .secondary()
                                     .disabled(!has_result)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -636,7 +672,7 @@ impl Render for WorkHourCount {
                             )
                             .child(
                                 Button::new("btn-export")
-                                    .label("导出列表")
+                                    .label("导出")
                                     .secondary()
                                     .disabled(!has_result)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -656,9 +692,14 @@ impl Render for WorkHourCount {
                             ),
                     ),
             )
-            // ===== 中部：主表格 =====
-            .child(div().flex_1().min_h_0().child(DataTable::new(&self.table)))
-            // ===== 底部：状态栏 =====
+            // ===== 中部：主表格（列宽铺满窗口）=====
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(fill_table(&self.table, DataTable::new(&self.table))),
+            )
+            // ===== 底部：状态栏（左状态 / 右条数，对照 Java statusLabel + countLabel）=====
             .child(
                 h_flex()
                     .px_3()
@@ -668,41 +709,31 @@ impl Render for WorkHourCount {
                     .child(
                         Label::new(SharedString::from(self.status_line(cx)))
                             .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        // 右：可见条数（过滤后实时刷新，对照 Java countLabel）
+                        Label::new(SharedString::from(format!(
+                            "{} 条",
+                            self.table_data.read(cx).visible.len()
+                        )))
+                        .text_color(cx.theme().muted_foreground),
                     ),
             )
             .into_element()
     }
 }
 
-/// 日期预设按钮组：选中预设 primary 高亮，其余 secondary；点击切换并写入起止输入。
+/// 日期预设条目：弹窗侧栏按钮（标签, 预设种类）。
 ///
-/// - `current`：当前选中预设（高亮判断）
-/// - `cx`：工时统计视图上下文（提供 listener）
-fn preset_buttons(current: Preset, cx: &Context<WorkHourCount>) -> Vec<impl IntoElement> {
-    const ITEMS: [(Preset, &str); 4] = [
-        (Preset::ThisMonth, "本月"),
-        (Preset::LastMonth, "上月"),
-        (Preset::ThisYear, "今年"),
-        (Preset::LastYear, "去年"),
-    ];
-    ITEMS
-        .iter()
-        .enumerate()
-        .map(|(pi, (preset, label))| {
-            let selected = *preset == current;
-            // 选中 primary 高亮，未选中 secondary（id 用序号保证稳定）
-            let button = if selected {
-                Button::new(("preset", pi)).label(*label).primary()
-            } else {
-                Button::new(("preset", pi)).label(*label).secondary()
-            };
-            let preset = *preset;
-            button.on_click(cx.listener(move |this, _, window, cx| {
-                this.apply_preset(preset, window, cx);
-            }))
-        })
-        .collect()
-}
+/// 独立按钮组时代的遗留结构（选中态高亮）已随 Range 日历下线，
+/// 预设按钮内嵌进 DatePicker 弹窗侧栏，点选即完整设值并关弹窗。
+const PRESET_ITEMS: [(Preset, &str); 4] = [
+    (Preset::ThisMonth, "本月"),
+    (Preset::LastMonth, "上月"),
+    (Preset::ThisYear, "今年"),
+    (Preset::LastYear, "去年"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -843,5 +874,32 @@ mod tests {
         assert_eq!(parse_ymd("26-11-27"), None);
         assert_eq!(parse_ymd("abcd-ef-gh"), None);
         assert_eq!(parse_ymd(""), None);
+    }
+
+    // ===== SimpleDate ↔ jiff::civil::Date 互转（DatePicker 接入层）=====
+
+    #[test]
+    fn should_convert_simple_date_to_jiff_when_valid() {
+        // 预设区间 → jiff 日历日期：DatePicker set_date 的输入类型
+        let (s, e) = preset_range(Preset::ThisMonth, T);
+        let js = to_jiff_date(parse_ymd(&s));
+        let je = to_jiff_date(parse_ymd(&e));
+        assert_eq!(js.map(|d| d.to_string()), Some("2026-11-01".into()));
+        assert_eq!(je.map(|d| d.to_string()), Some("2026-11-30".into()));
+        // 非法输入（理论不可能）返回 None 而非 panic
+        assert_eq!(to_jiff_date(parse_ymd("2026-02-30")), None);
+    }
+
+    #[test]
+    fn should_convert_jiff_date_to_sql_string_when_sql_dates() {
+        // jiff 日历日期 → SQL 用 YYYY-MM-DD 串：run 的查询入参
+        let js = to_jiff_date(parse_ymd("2026-11-01")).unwrap();
+        let je = to_jiff_date(parse_ymd("2026-11-30")).unwrap();
+        let (ss, se) = jiff_range_to_sql_dates(Some(js), Some(je));
+        assert_eq!(ss, "2026-11-01");
+        assert_eq!(se, "2026-11-30");
+        // 未选完整（起止任一 None）→ 空串，由调用方拦截
+        let (ss, se) = jiff_range_to_sql_dates(None, Some(je));
+        assert_eq!((ss.as_str(), se.as_str()), ("", ""));
     }
 }

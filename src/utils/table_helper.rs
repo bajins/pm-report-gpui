@@ -20,8 +20,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
-    px,
+    App, Context, Entity, Font, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _,
+    TextRun, Window, div, px,
 };
 
 use crate::model::columns::ColDef;
@@ -106,6 +106,61 @@ pub fn refresh_visible<T>(
         .collect();
 }
 
+/// 列的期望宽与表头下限取大（纯函数，便于测试）。
+///
+/// - `wanted`：列的期望宽（铺满覆盖值或 Java 固定宽）
+/// - `min_width`：表头完整显示下限；未测量时为 `None`
+pub fn header_fit_width(wanted: Pixels, min_width: Option<Pixels>) -> Pixels {
+    match min_width {
+        Some(min) if min > wanted => min,
+        _ => wanted,
+    }
+}
+
+/// 表头完整显示所需的列宽下限：文案实宽 + 筛选按钮 + 排序图标 + 内边距。
+///
+/// 各项宽度对照 gpui-kit 表头布局（表头行 = 左 delegate 内容 + 右排序图标，
+/// 两端各有单元格内边距）：
+/// - 文案：按窗口当前字体与字号实测（`shape_line`）
+/// - 筛选按钮：`xsmall` ghost 按钮占 20px
+/// - 文案与筛选按钮间距 `gap_1` = 4px
+/// - 排序图标：12px 图标 + 两侧各 2px 内边距 = 16px
+/// - 单元格左右内边距：Medium 尺寸各 8px
+///
+/// - `name`：表头文案
+/// - `window`：当前窗口（取文本样式与文本系统做测量）
+pub fn header_min_width(name: &str, window: &Window) -> Pixels {
+    const FILTER_BUTTON: f32 = 20.;
+    const GAP: f32 = 4.;
+    const SORT_ICON: f32 = 16.;
+    const CELL_PADDING: f32 = 16.;
+    let style = window.text_style();
+    let font = Font {
+        family: style.font_family.clone(),
+        features: style.font_features.clone(),
+        fallbacks: style.font_fallbacks.clone(),
+        weight: style.font_weight,
+        style: style.font_style,
+    };
+    let text_width = window
+        .text_system()
+        .shape_line(
+            SharedString::from(name.to_string()),
+            style.font_size.to_pixels(window.rem_size()),
+            &[TextRun {
+                len: name.len(),
+                font,
+                color: gpui_kit::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }],
+            None,
+        )
+        .width;
+    px(f32::from(text_width) + FILTER_BUTTON + GAP + SORT_ICON + CELL_PADDING)
+}
+
 /// 对 `visible` 应用给定排序（纯函数，供 delegate.refresh 与勾选回调共用）。
 ///
 /// - `state`：表格状态（就地排序 `visible`）
@@ -146,6 +201,27 @@ pub struct GenericDelegate<T> {
     pub sort: Option<(usize, bool)>,
     /// 字段取值函数：`(行引用, 列索引) -> &str`
     pub field_getter: fn(&T, usize) -> &str,
+    /// 列宽覆盖表（非 None 时优先于 `cols` 的固定宽度）。
+    ///
+    /// 由 `table_fill::fill_table` 按表格实际宽度计算后写入：固定宽之和
+    /// 小于表格宽度时摊开富余，否则原样返回固定宽；条目数与列数一致。
+    pub width_overrides: Option<Vec<Pixels>>,
+    /// 上次计算 `width_overrides` 时依据的表格宽度（像素）。
+    ///
+    /// `fill_table` 以此判断是否需要重算：仅首次或宽度显著变化才重摊，
+    /// 避免每帧 notify 造成无限重绘。
+    pub filled_for: Option<Pixels>,
+    /// 各列表头完整显示所需的最小列宽（像素），下标即列索引。
+    ///
+    /// 列宽下限来源：表头文案按真实字体测宽，加上筛选按钮、排序图标与
+    /// 单元格内边距。首帧渲染表头时测量写入，之后 `column()` 取
+    /// `max(期望宽, 本下限)`，保证表头文案不出省略号。
+    pub header_min_widths: Vec<Pixels>,
+    /// 上次摊宽时依据的「已测量表头列数」。
+    ///
+    /// `fill_table` 以此识别「表头测量完成」这一时刻并再摊一次：
+    /// 首帧摊宽时表头尚未测量，测量写入后需用新基数重算。
+    pub stretched_for_measured: Option<usize>,
 }
 
 impl<T: 'static> GenericDelegate<T> {
@@ -284,10 +360,19 @@ impl<T: 'static> TableDelegate for GenericDelegate<T> {
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
         let col = &self.cols[col_ix];
+        // 期望宽：铺满覆盖表优先（table_fill 按表格实际宽度摊开后写入）；
+        // 否则回退 Java 固定宽度
+        let wanted = self
+            .width_overrides
+            .as_ref()
+            .and_then(|w| w.get(col_ix).copied())
+            .unwrap_or_else(|| px(col.width + 40.));
         Column::new(col.name, col.name)
-            // Java 宽度值是纯文字宽；gpui-kit 表头右侧还渲染排序图标（~14px）+
-            // 本实现再加筛选按钮（~26px），不补偿则文字与图标互相遮蔽
-            .width(px(col.width + 40.))
+            // 实际列宽 = max(期望宽, 表头完整显示下限)：表头文案不出省略号
+            .width(header_fit_width(
+                wanted,
+                self.header_min_widths.get(col_ix).copied(),
+            ))
             // 点击表头排序（gpui-kit 自带排序图标），所有列可排
             .sortable()
     }
@@ -311,17 +396,30 @@ impl<T: 'static> TableDelegate for GenericDelegate<T> {
     fn render_th(
         &mut self,
         col_ix: usize,
-        _window: &mut Window,
-        _cx: &mut Context<gpui_kit::component::table::TableState<Self>>,
+        window: &mut Window,
+        cx: &mut Context<gpui_kit::component::table::TableState<Self>>,
     ) -> impl IntoElement {
         let name = self.cols[col_ix].name;
-        // 表头文案 + 筛选图标（Popover 内为该列所有出现过的值的勾选列表）。
-        // 文案 truncate：极窄列（拖小后）文字溢出会遮住筛选按钮
+        // 表头完整显示下限：首次测得后写入缓存。列宽是否需要抬到下限由
+        // column() 决定（取 max），故测量值一变就请求一次刷新（refresh 重读
+        // column()）。每列仅首次测量触发一次，不会循环。render_th 处于表格
+        // 自身 render 借用期内，不能直接 update 同一实体，用 defer 延后到
+        // 本帧借用结束。
+        let min_width = header_min_width(name, window);
+        if self.header_min_widths.get(col_ix) != Some(&min_width) {
+            self.header_min_widths.resize(self.cols.len(), px(0.));
+            self.header_min_widths[col_ix] = min_width;
+            let table = cx.weak_entity();
+            cx.defer(move |cx| {
+                table.update(cx, |kit, cx| kit.refresh(cx)).ok();
+            });
+        }
+        // 表头文案 + 筛选图标（Popover 内为该列所有出现过的值的勾选列表）
         h_flex()
             .gap_1()
             .min_w_0()
-            .child(div().min_w_0().truncate().child(name))
-            .child(self.render_filter_popover(col_ix, _cx))
+            .child(name)
+            .child(self.render_filter_popover(col_ix, cx))
     }
 
     fn render_td(
@@ -448,19 +546,6 @@ mod tests {
     }
 
     #[test]
-    fn should_report_status_text_with_visible_count() {
-        // 状态计数文案：过滤后 N 条（对照 Java statusLabel「过滤后 N 条」）
-        let mut state = TableState {
-            rows: rows(),
-            search: "苹果".into(),
-            ..Default::default()
-        };
-        refresh_visible(&mut state, &COLS, getter);
-        let text = format!("过滤后 {} 条", state.visible.len());
-        assert_eq!(text, "过滤后 2 条");
-    }
-
-    #[test]
     fn should_build_visible_indices_when_with_rows() {
         // 空表陷阱回归测试（预览窗口空表根因）：构造即重建可见索引，
         // 只装 rows 不刷新会让表格行数（读 visible）恒为 0
@@ -475,5 +560,36 @@ mod tests {
         let state: TableState<Row> = TableState::with_rows(vec![], &COLS, getter);
         assert!(state.rows.is_empty());
         assert!(state.visible.is_empty());
+    }
+
+    #[test]
+    fn should_report_status_text_with_visible_count() {
+        // 状态计数文案：过滤后 N 条（对照 Java statusLabel「过滤后 N 条」）
+        let mut state = TableState {
+            rows: rows(),
+            search: "苹果".into(),
+            ..Default::default()
+        };
+        refresh_visible(&mut state, &COLS, getter);
+        let text = format!("过滤后 {} 条", state.visible.len());
+        assert_eq!(text, "过滤后 2 条");
+    }
+
+    /// 表头下限高于期望宽：列宽抬到下限（表头不出省略号）
+    #[test]
+    fn should_raise_width_to_header_min_when_wanted_is_too_narrow() {
+        assert_eq!(header_fit_width(px(120.), Some(px(168.))), px(168.));
+    }
+
+    /// 表头下限不高于期望宽：保持期望宽
+    #[test]
+    fn should_keep_wanted_width_when_header_fits() {
+        assert_eq!(header_fit_width(px(240.), Some(px(168.))), px(240.));
+    }
+
+    /// 表头尚未测量（无下限）：保持期望宽
+    #[test]
+    fn should_keep_wanted_width_when_header_not_measured() {
+        assert_eq!(header_fit_width(px(140.), None), px(140.));
     }
 }

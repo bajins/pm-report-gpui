@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use crate::model::RawData;
 use crate::model::columns;
+use crate::utils::table_fill::fill_table;
 use crate::utils::table_helper::{GenericDelegate, TableState, refresh_visible};
 
 /// 原始数据预览窗口：搜索框 + RawData 两列表格。
@@ -38,11 +39,16 @@ fn raw_field(row: &RawData, col_ix: usize) -> &str {
 impl RawPreviewView {
     /// 构建预览视图：装填数据 + 订阅搜索框过滤。
     pub fn new(rows: Vec<RawData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // with_rows 构造即重建可见索引（只装 rows 表格恒为空表）
         let data = cx.new(|_| TableState::with_rows(rows, columns::raw_data_columns(), raw_field));
         let delegate = GenericDelegate::<RawData> {
             cols: columns::raw_data_columns(),
             state: data.clone(),
             sort: None,
+            width_overrides: None,
+            filled_for: None,
+            header_min_widths: Vec::new(),
+            stretched_for_measured: None,
             field_getter: raw_field,
         };
         let table = cx.new(|cx| KitTableState::new(delegate, window, cx));
@@ -69,16 +75,6 @@ impl RawPreviewView {
             search,
         }
     }
-
-    /// 状态栏文案（M6 双语义）：有过滤词时「过滤后 N 条」，否则「共 N 条」。
-    fn status_line(&self, cx: &Context<Self>) -> String {
-        let state = self.data.read(cx);
-        if !state.search.trim().is_empty() || !state.col_filters.is_empty() {
-            format!("过滤后 {} 条", state.visible.len())
-        } else {
-            format!("共 {} 条", state.visible.len())
-        }
-    }
 }
 
 impl Render for RawPreviewView {
@@ -97,10 +93,6 @@ impl Render for RawPreviewView {
                         div()
                             .w(gpui_kit::px(200.))
                             .child(Input::new(&self.search).small()),
-                    )
-                    .child(
-                        Label::new(SharedString::from(self.status_line(cx)))
-                            .text_color(cx.theme().muted_foreground),
                     ),
             )
             .child(
@@ -108,7 +100,24 @@ impl Render for RawPreviewView {
                     .flex_1()
                     .min_h_0()
                     .p_2()
-                    .child(DataTable::new(&self.table)),
+                    .child(fill_table(&self.table, DataTable::new(&self.table))),
+            )
+            // 底部状态栏：左状态 / 右条数（对照 Java lblPreviewStatus + lblPreviewCount）
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(Label::new("就绪").text_color(cx.theme().muted_foreground))
+                    .child(div().flex_1())
+                    .child(
+                        Label::new(SharedString::from(format!(
+                            "{} 条",
+                            self.data.read(cx).visible.len()
+                        )))
+                        .text_color(cx.theme().muted_foreground),
+                    ),
             )
     }
 }
