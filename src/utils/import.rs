@@ -40,10 +40,13 @@ pub fn parse_excel(path: &Path) -> Result<Vec<RawData>, String> {
 
 /// 解析粘贴文本：`\n` 分行、`\t` 分列，空行跳过，缺列补空串。
 ///
+/// 行尾统一去掉 `\r`（Windows 剪贴板为 `\r\n`，残留会污染末列值）。
+///
 /// - `text`：剪贴板/对话框粘贴的原始文本
 pub fn parse_paste(text: &str) -> Vec<RawData> {
     text.split('\n')
-        // 空行跳过（对应 Java StrUtil.isBlank）
+        // 去行尾 \r + 空行跳过（对应 Java StrUtil.isBlank）
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             let mut cols = line.split('\t');
@@ -116,7 +119,7 @@ mod tests {
 
     #[test]
     fn should_parse_integer_code_without_dot_zero_when_numeric_cell() {
-        let dir = std::env::temp_dir().join("tools_gpui_import_test_1");
+        let dir = std::env::temp_dir().join("pm_report_gpui_import_test_1");
         std::fs::create_dir_all(&dir).unwrap();
         let path = write_temp_xlsx(&dir);
         let data = parse_excel(&path).expect("解析应成功");
@@ -138,7 +141,7 @@ mod tests {
 
     #[test]
     fn should_return_err_when_not_xlsx_format() {
-        let dir = std::env::temp_dir().join("tools_gpui_import_test_2");
+        let dir = std::env::temp_dir().join("pm_report_gpui_import_test_2");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("bad.xlsx");
         std::fs::write(&path, b"this is not excel").unwrap();
@@ -165,6 +168,18 @@ mod tests {
     fn should_keep_decimal_places_when_amount_has_fraction() {
         let data = parse_paste("A\t12.50");
         assert_eq!(data[0].prj_amount, "12.50");
+    }
+
+    #[test]
+    fn should_strip_trailing_cr_when_paste_crlf_lines() {
+        // Windows 剪贴板行尾是 \r\n：split('\n') 后行尾残留 \r，
+        // 不去掉会污染末列值（金额变 "1\r"，下游数值解析全部失败）
+        let data = parse_paste("A\t1\r\nB\t2\r\n");
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0].pm_project_code, "A");
+        assert_eq!(data[0].prj_amount, "1");
+        assert_eq!(data[1].pm_project_code, "B");
+        assert_eq!(data[1].prj_amount, "2");
     }
 
     #[test]

@@ -42,6 +42,28 @@ pub struct TableState<T> {
     pub visible: Vec<usize>,
 }
 
+impl<T> TableState<T> {
+    /// 用初始数据行构造状态并重建可见索引。
+    ///
+    /// 供带初始数据的窗口构造时使用：只装 `rows` 不刷新会让 `rows_count`
+    /// （读 `visible`）恒为 0，表格渲染空——本构造器杜绝该遗漏。
+    ///
+    /// - `rows`：初始数据行（原始顺序）
+    /// - `cols`：列定义（提供列数量上限）
+    /// - `field_getter`：`fn(&T, usize) -> &str`，按列索引取行内字段值
+    pub fn with_rows(rows: Vec<T>, cols: &[ColDef], field_getter: fn(&T, usize) -> &str) -> Self {
+        // 不用 ..Default::default()：避免给 T 强加 Default 约束
+        let mut state = Self {
+            rows,
+            search: String::new(),
+            col_filters: HashMap::new(),
+            visible: Vec::new(),
+        };
+        refresh_visible(&mut state, cols, field_getter);
+        state
+    }
+}
+
 /// 重建可见行索引：全局搜索 ∩ 逐列勾选过滤。
 ///
 /// - `state`：表格状态（`rows`/`search`/`col_filters` 为输入，`visible` 为输出）
@@ -436,5 +458,22 @@ mod tests {
         refresh_visible(&mut state, &COLS, getter);
         let text = format!("过滤后 {} 条", state.visible.len());
         assert_eq!(text, "过滤后 2 条");
+    }
+
+    #[test]
+    fn should_build_visible_indices_when_with_rows() {
+        // 空表陷阱回归测试（预览窗口空表根因）：构造即重建可见索引，
+        // 只装 rows 不刷新会让表格行数（读 visible）恒为 0
+        let state = TableState::with_rows(rows(), &COLS, getter);
+        assert_eq!(state.rows.len(), 3);
+        assert_eq!(state.visible, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn should_build_empty_visible_when_with_rows_empty() {
+        // 空数据构造：rows 空则 visible 空（不 panic、不多不少）
+        let state: TableState<Row> = TableState::with_rows(vec![], &COLS, getter);
+        assert!(state.rows.is_empty());
+        assert!(state.visible.is_empty());
     }
 }

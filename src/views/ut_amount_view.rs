@@ -55,9 +55,8 @@ impl UtAmountView {
     ///
     /// - `rows`：主视图 `aggregate` 的聚合结果（已按金额降序）
     pub fn new(rows: Vec<UserAmountData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let data = cx.new(|_| TableState {
-            rows,
-            ..Default::default()
+        let data = cx.new(|_| {
+            TableState::with_rows(rows, columns::user_amount_columns(), user_amount_field)
         });
         let delegate = GenericDelegate::<UserAmountData> {
             cols: columns::user_amount_columns(),

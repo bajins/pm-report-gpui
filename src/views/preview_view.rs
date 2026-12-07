@@ -38,10 +38,7 @@ fn raw_field(row: &RawData, col_ix: usize) -> &str {
 impl RawPreviewView {
     /// 构建预览视图：装填数据 + 订阅搜索框过滤。
     pub fn new(rows: Vec<RawData>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let data = cx.new(|_| TableState {
-            rows,
-            ..Default::default()
-        });
+        let data = cx.new(|_| TableState::with_rows(rows, columns::raw_data_columns(), raw_field));
         let delegate = GenericDelegate::<RawData> {
             cols: columns::raw_data_columns(),
             state: data.clone(),

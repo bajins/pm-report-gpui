@@ -47,9 +47,8 @@ impl FullscreenView {
     ) -> Self {
         // 私有状态初始行取共享实体当前快照
         let initial_rows = shared.read(cx).rows.clone();
-        let data = cx.new(|_| TableState {
-            rows: initial_rows,
-            ..Default::default()
+        let data = cx.new(|_| {
+            TableState::with_rows(initial_rows, columns::project_dev_amount_columns(), field)
         });
         // 与主视图一致：默认按开发工时降序（复用主视图列索引常量，M5）
         let delegate = GenericDelegate::<ProjectDevAmountData> {
